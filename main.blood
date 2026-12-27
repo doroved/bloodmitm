@@ -879,10 +879,6 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
         v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
-            if !s.polling {
-                v.on_input { move _e => .Send(Msg.StartPoll) }
-            }
-
             // ── Clean, Spacious Top Bar (54pt on macOS matching unified traffic lights; 46pt on Win/Linux) ──
             let bar_h: f32 = if std.os.macos() { 54.0 } else { 46.0 }
             v.row("topbar", ui.Box { h: .Fixed(bar_h), align: .Center, gap: 10.0, style: bar_st }) { mut v =>
@@ -1465,8 +1461,14 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 Proxy.sys_proxy_refresh()
             }
             sync_entries(mut s)
-            let next_ms = if busy { 100 } else if live { 250 } else if s.has_focus { 500 } else { 1000 }
-            cmds.after(std.time.millis(next_ms), Msg.Tick)
+            // Only keep `cmds.after` armed while active/focused/animating; when idle, let `w.later`
+            // drain to 0 so pkg/ui disarms macOS 120Hz DisplayLink (~0.1% idle CPU).
+            if busy || live || s.has_focus {
+                let next_ms = if busy { 100 } else if live { 250 } else { 500 }
+                cmds.after(std.time.millis(next_ms), Msg.Tick)
+            } else {
+                s.polling = false
+            }
         }
         .Select(idx) => {
             load_selected(mut s, idx)
@@ -1482,9 +1484,13 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .FilterChange(ch) => {
             s.filter_field.apply_change(ch)
             s.caret_on = true
-            s.active_ticks = 20u64
+            s.active_ticks = 12u64
             s.scroll_y = 0.0
             rebuild_vis_idx(mut s)
+            if !s.polling {
+                s.polling = true
+                cmds.after(std.time.millis(250), Msg.Tick)
+            }
         }
         .ToggleMitm => {
             s.mitm = !s.mitm
@@ -1763,6 +1769,10 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                 let max_y = std.num.max<f32>(0.0, total.to_f32() * 20.0 + 20.0 - vh)
                 s.code_y = std.num.clamp<f32>(s.code_y + dy_px, 0.0, max_y)
                 s.code_fade = 15u64
+                if !s.polling {
+                    s.polling = true
+                    cmds.after(std.time.millis(100), Msg.Tick)
+                }
             }
             if !s.wrap_code && dx_px != 0.0 {
                 s.code_x = std.num.clamp<f32>(s.code_x + dx_px, 0.0, 3600.0)
@@ -1775,6 +1785,10 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             let max_s = std.num.max<f32>(0.0, cnt.to_f32() * 64.0 + 16.0 - vh)
             s.scroll_y = std.num.clamp<f32>(s.scroll_y + delta, 0.0, max_s)
             s.scroll_fade = 15u64
+            if !s.polling {
+                s.polling = true
+                cmds.after(std.time.millis(100), Msg.Tick)
+            }
         }
         .ScrollDrag(ev) => {
             let cnt = filtered_count(s)
