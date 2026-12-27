@@ -1,0 +1,12 @@
+/// Label: port of `components/ui/label.tsx`.
+namespace shadcn
+
+/// `<Label>`: text-sm font-medium leading-none.
+pub fn label<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    text(mut v, key, s, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+}
+
+/// A label dimmed for a disabled control (`peer-disabled:opacity-50`).
+pub fn label_disabled<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    text(mut v, key, s, t, 14.0, ui.FACE_MEDIUM, t.foreground.scale_alpha(0.5))
+}

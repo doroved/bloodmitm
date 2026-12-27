@@ -1,0 +1,101 @@
+/// Tooltip and HoverCard: ports of `components/ui/tooltip.tsx` and `hover-card.tsx`.
+///
+/// Both open while the pointer is over the trigger: `draw` reads hover from the engine, so there
+/// is no state to keep and no timer to run (shadcn's TooltipProvider uses `delayDuration={0}`).
+namespace shadcn
+
+/// `<Tooltip><TooltipTrigger/><TooltipContent side>`: `bg-foreground text-background text-xs`
+/// `rounded-md px-3 py-1.5`, shown while `trigger` is hovered or focused.
+pub fn tooltip<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, tip: str, side: Side, t: Theme, trigger: |mut ui.View<Msg>| -> ()) {
+    let id = v.scope_id().child(key)
+    let shown = v.hover_within(id)
+    let font = t.font(12.0, ui.FACE_REGULAR)
+    let w = v.measure_text(tip, font) + 26.0
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        trigger(mut v)
+        if shown {
+            tooltip_layer(mut v, tip, side, w, t)
+        }
+    }
+}
+
+priv fn tooltip_layer<Msg>(mut v: ui.View<Msg>, tip: str, side: Side, w: f32, t: Theme) {
+    let st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        bg: .Some(t.foreground)
+        radius: t.radius_md()
+        corners: .Rounded
+        pad: ui.Insets.xy(12.0, 6.0)
+        fade_enter: true
+        enter_dy: if side is .Top { 4.0 } else if side is .Bottom { -4.0 } else { 0.0 }
+    })
+    match side {
+        Side.Bottom => v.col("layer", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.row("anchor", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 }, justify: .Center }) { mut v =>
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } })
+                // A zero-width pin keeps the bubble out of the trigger's hug size, so showing it never moves siblings.
+                v.row("pin", ui.Box { w: .Fixed { pt: 0.0 }, h: .Hug, justify: .Center }) { mut v =>
+                    v.col("float", ui.Box { style: pad, w: .Fixed { pt: w }, h: .Hug }) { mut v => tip_body(mut v, tip, w, st, t) }
+                }
+            }
+        }
+        Side.Top => v.col("layer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("anchor", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 }, justify: .End, align: .Center }) { mut v =>
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } })
+                // A zero-width pin keeps the bubble out of the trigger's hug size, so showing it never moves siblings.
+                v.row("pin", ui.Box { w: .Fixed { pt: 0.0 }, h: .Hug, justify: .Center }) { mut v =>
+                    v.col("float", ui.Box { style: pad, w: .Fixed { pt: w }, h: .Hug }) { mut v => tip_body(mut v, tip, w, st, t) }
+                }
+            }
+        }
+        Side.Right => v.row("layer", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+            v.col("anchor", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, justify: .Center }) { mut v =>
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } })
+                v.col("pin", ui.Box { w: .Hug, h: .Fixed { pt: 0.0 }, justify: .Center }) { mut v =>
+                    v.col("float", ui.Box { style: pad, w: .Fixed { pt: w + 4.0 }, h: .Hug }) { mut v => tip_body(mut v, tip, w, st, t) }
+                }
+            }
+        }
+        Side.Left => v.row("layer", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.col("anchor", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, justify: .Center, align: .End }) { mut v =>
+                let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } })
+                v.col("pin", ui.Box { w: .Hug, h: .Fixed { pt: 0.0 }, justify: .Center }) { mut v =>
+                    v.col("float", ui.Box { style: pad, w: .Fixed { pt: w + 4.0 }, h: .Hug }) { mut v => tip_body(mut v, tip, w, st, t) }
+                }
+            }
+        }
+    }
+}
+
+priv fn tip_body<Msg>(mut v: ui.View<Msg>, tip: str, w: f32, st: ui.StyleId, t: Theme) {
+    v.row("tip", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug, align: .Center }) { mut v =>
+        v.describe(0u8, tip)
+        text(mut v, "text", tip, t, 12.0, ui.FACE_REGULAR, t.background)
+    }
+}
+
+/// `<HoverCard>`: a `w-64 p-4` card that appears while `trigger` is hovered.
+pub fn hover_card<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, width: f32, t: Theme, trigger: |mut ui.View<Msg>| -> (), content: |mut ui.View<Msg>| -> ()) {
+    let id = v.scope_id().child(key)
+    let shown = v.hover_within(id)
+    // Centered on its trigger the card would leave a phone's window, so there it lines up instead.
+    let along: ui.Justify = if below(v, SM) { .Start } else { .Center }
+    let width = fit_window(v, width, 82.0)
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        trigger(mut v)
+        if shown {
+            v.col("layer", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v =>
+                v.row("anchor", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 }, justify: along }) { mut v =>
+                    let pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } })
+                    v.row("pin", ui.Box { w: .Fixed { pt: 0.0 }, h: .Hug, justify: along }) { mut v =>
+                        v.col("float", ui.Box { style: pad, w: .Fixed { pt: width }, h: .Hug }) { mut v =>
+                            let st = v.style(ui.Style { blocks_input: false, ..popover_surface(t, 16.0) })
+                            v.col("content", ui.Box { style: st, gap: 8.0 }) { mut v => content(mut v) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

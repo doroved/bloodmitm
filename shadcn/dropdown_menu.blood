@@ -1,0 +1,103 @@
+/// DropdownMenu, ContextMenu and Menubar: ports of `dropdown-menu.tsx`, `context-menu.tsx`
+/// and `menubar.tsx`. Fill the menu with [[menu_item]], [[menu_label]] and [[menu_separator]].
+namespace shadcn
+
+/// `<DropdownMenu>`: `trigger` plus, when `open`, a `min-w-[8rem]` menu panel (`w-56` by default).
+pub fn dropdown_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, f: Float, on_close: Msg, t: Theme, trigger: |mut ui.View<Msg>| -> (), content: |mut ui.View<Msg>| -> ()) {
+    floating(mut v, key, open, f, on_close, trigger) { mut v =>
+        menu_panel(mut v, "content", 0.0, t) { mut v =>
+            v.describe(ui.EXPANDED, "menu")
+            content(mut v)
+        }
+    }
+}
+
+/// Where a context menu was opened, relative to its trigger area.
+@derive(Copy, Eq)
+pub struct ContextMenuState {
+    pub open: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// For hosts that don't report which button was pressed (`ui.web` in Blood 0.0.23): send
+    /// `open_at` for every press, and let the app keep only the secondary ones.
+    pub any_press: bool = false
+}
+
+/// `<ContextMenu>`: an area (`w` x `h`) that opens a menu at the pointer on a secondary
+/// click (right-click, control-click on macOS, or a long press in the browser host). Escape and
+/// outside clicks send `on_close`. `open_at(x, y)` asks the app to open it there.
+pub fn context_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, s: ContextMenuState, width: f32, on_close: Msg, t: Theme, open_at: (f32, f32) -> Msg, area: |mut ui.View<Msg>| -> (), content: |mut ui.View<Msg>| -> ()) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.col("area", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+            if s.any_press {
+                // A drag target reads as a button, but only a secondary press does anything here.
+                v.decorative()
+                v.on_drag { ev: ui.DragEvent =>
+                    if ev.kind is .Start { .Some(open_at(ev.start_x - ev.rect.x, ev.start_y - ev.rect.y)) } else { .None }
+                }
+            } else {
+                v.on_input { move ev =>
+                    if ev.kind is .Down { button, clicks } {
+                        let secondary = !(button is .Left) || ev.mods.ctrl
+                        if secondary { return .Send(open_at(ev.x - ev.rect.x, ev.y - ev.rect.y)) }
+                    }
+                    .Pass
+                }
+            }
+            area(mut v)
+        }
+        if s.open {
+            let pad = v.style(ui.Style { pad: ui.Insets { left: s.x, top: s.y, right: 0.0, bottom: 0.0 } })
+            v.col("layer", ui.Box { style: pad, w: .Fill, h: .Fill }) { mut v =>
+                v.row("anchor", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } }) { mut v =>
+                    outside(mut v, on_close.clone())
+                    v.col("float", ui.Box { w: .Fixed { pt: width }, h: .Hug }) { mut v =>
+                        v.key(.Escape, ui.Mods {}, on_close.clone())
+                        menu_panel(mut v, "content", 0.0, t) { mut v => content(mut v) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `<Menubar>`: a bordered `h-9` bar of menu triggers. `open` is the index of the open menu;
+/// `content(v, i)` fills menu `i`.
+pub fn menubar<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, labels: [str], open: Option<u64>, t: Theme, on_open: u64 -> Msg, on_close: Msg, content: |mut ui.View<Msg>, u64| -> ()) {
+    let st = v.style(ui.Style {
+        bg: .Some(t.background)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: t.radius_md()
+        corners: .Rounded
+        pad: ui.Insets.all(4.0)
+        shadow_blur: 2.0
+        shadow_dy: 1.0
+        shadow_alpha: if t.dark { 0.0 } else { 0.05 }
+    })
+    // On a phone the right half's menus open leftwards, to stay in the window.
+    let small = below(v, SM)
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 36.0 }, gap: 4.0, align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            let is_open = open is .Some(o) && o == i
+            v.row_ix(i, ui.Box { w: .Hug }) { mut v =>
+                floating(mut v, "menu", is_open, Float { side: .Bottom, align: if small && i * 2 >= labels.len() { .End } else { .Start }, offset: 8.0, width: 192.0 }, on_close, { mut v =>
+                    let tst = v.style(ui.Style {
+                        bg: .Some(if is_open { t.accent } else { ui.Color.clear() })
+                        hover_bg: .Some(t.accent)
+                        radius: t.radius_sm()
+                        corners: .Rounded
+                        pad: ui.Insets.xy(8.0, 4.0)
+                    })
+                    v.row("trigger", ui.Box { style: tst, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+                        if is_open { v.on_click(on_close.clone()) } else { v.on_click(on_open(i)) }
+                        v.describe(if is_open { ui.EXPANDED } else { 0u8 }, labels[i])
+                        text(mut v, "label", labels[i], t, 14.0, ui.FACE_MEDIUM, if is_open { t.accent_foreground } else { t.foreground })
+                    }
+                }, { mut v =>
+                    menu_panel(mut v, "content", 0.0, t) { mut v => content(mut v, i) }
+                })
+            }
+        }
+    }
+}

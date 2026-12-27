@@ -1,0 +1,33 @@
+/// Avatar: port of `components/ui/avatar.tsx`.
+namespace shadcn
+
+/// `<Avatar><AvatarFallback>`: initials in a `size-8 rounded-full bg-muted` circle.
+pub fn avatar<Msg>(mut v: ui.View<Msg>, key: str, initials: str, size: f32, t: Theme) {
+    let st = v.style(ui.Style { bg: .Some(t.muted), corners: .Circle, clip_children: true })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center }) { mut v =>
+        text(mut v, "fallback", initials, t, if size >= 32.0 { 14.0 } else { 12.0 }, ui.FACE_REGULAR, t.muted_foreground)
+    }
+}
+
+/// `<Avatar><AvatarImage>`: an image clipped to a circle.
+pub fn avatar_image<Msg>(mut v: ui.View<Msg>, key: str, image: ui.ImageId, size: f32) {
+    let st = v.style(ui.Style { corners: .Circle, clip_children: true })
+    v.stack(key, ui.Box { style: st, w: .Fixed { pt: size }, h: .Fixed { pt: size } }) { mut v =>
+        v.image("image", ui.Size { w: size, h: size }, image)
+    }
+}
+
+/// `<AvatarGroup>`: overlapping avatars with a background-colored ring (`-space-x-2`).
+pub fn avatar_group<Msg>(mut v: ui.View<Msg>, key: str, initials: [str], size: f32, t: Theme) {
+    v.row(key, ui.Box { w: .Hug, align: .Center }) { mut v =>
+        for i in 0..initials.len() {
+            let ring = v.style(ui.Style { bg: .Some(t.background), corners: .Circle, pad: ui.Insets.all(2.0) })
+            let w = if i + 1 == initials.len() { size + 4.0 } else { size - 4.0 }
+            v.stack_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: size + 4.0 } }) { mut v =>
+                v.row("ring", ui.Box { style: ring, w: .Fixed { pt: size + 4.0 }, h: .Fixed { pt: size + 4.0 } }) { mut v =>
+                    avatar(mut v, "a", initials[i], size, t)
+                }
+            }
+        }
+    }
+}

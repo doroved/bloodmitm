@@ -1,0 +1,31 @@
+/// Empty: port of `components/ui/empty.tsx`.
+namespace shadcn
+
+/// `<Empty>` with `<EmptyMedia variant="icon">`, `<EmptyTitle>`, `<EmptyDescription>` and
+/// `<EmptyContent>` (`content`, e.g. buttons). `dashed` draws the `border-dashed` frame.
+pub fn empty<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, title: str, description: str, dashed: bool, t: Theme, content: (mut ui.View<Msg>) -> ()) {
+    // `p-6 md:p-12`
+    let pad: f32 = if is_mobile(v) { 24.0 } else { 48.0 }
+    let st = v.style(ui.Style {
+        border_w: if dashed { 1.0 } else { 0.0 }
+        border: .Some(t.border)
+        radius: t.radius_lg()
+        corners: .Rounded
+        pad: ui.Insets.all(pad)
+    })
+    v.col(key, ui.Box { style: st, gap: 24.0, align: .Center, justify: .Center }) { mut v =>
+        v.col("header", ui.Box { w: .Fill, max_w: 384.0, gap: 8.0, align: .Center }) { mut v =>
+            if symbol != "" {
+                let media = v.style(ui.Style { bg: .Some(t.muted), radius: t.radius_lg(), corners: .Rounded })
+                v.row("media", ui.Box { style: media, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }) { mut v =>
+                    icon(mut v, "icon", symbol, 24.0, t.foreground)
+                }
+            }
+            let title_st = v.style(ui.Style { font: ui.Font.aligned(18.0, t.face(ui.FACE_MEDIUM), .Center), color: .Some(t.foreground) })
+            v.text_box("title", title, .Hug, .Hug, title_st)
+            let desc_st = v.style(ui.Style { font: ui.Font.aligned(14.0, t.face(ui.FACE_REGULAR), .Center), color: .Some(t.muted_foreground) })
+            v.text_box("description", description, .Fill, .Hug, desc_st)
+        }
+        v.col("content", ui.Box { w: .Hug, max_w: 384.0, gap: 16.0, align: .Center }) { mut v => content(mut v) }
+    }
+}

@@ -1,0 +1,1504 @@
+/// BloodMITM: Native macOS HTTP/HTTPS MITM traffic inspector styled with bloodcn (shadcn/ui for Blood).
+namespace bloodmitm
+
+extern service Proxy {
+    fn start(port: u32) -> u32 = "bp_start"
+    fn stop() = "bp_stop"
+    fn restart(port: u32) -> u32 = "bp_restart"
+    fn set_mitm(on: u32) = "bp_set_mitm"
+    fn get_mitm() -> u32 = "bp_get_mitm"
+    fn running_port() -> u32 = "bp_running_port"
+    fn count() -> u32 = "bp_count"
+    fn seq() -> u64 = "bp_seq"
+    fn clear() = "bp_clear"
+    fn replay(idx: u32) -> u32 = "bp_replay"
+    fn meta(idx: u32, what: u32) -> u64 = "bp_meta"
+    fn text(idx: u32, field: u32, mut out: [u8]) -> i64 = "bp_text"
+    fn ca_path(mut out: [u8]) -> i64 = "bp_ca_path"
+    fn ca_status() -> u32 = "bp_ca_status"
+    fn install_ca() -> u32 = "bp_install_ca"
+    fn remove_ca() -> u32 = "bp_remove_ca"
+    fn sys_proxy_status() -> u32 = "bp_sys_proxy_status"
+    fn sys_proxy_service(mut out: [u8]) -> i64 = "bp_sys_proxy_service"
+    fn sys_proxy_set(on: u32) -> u32 = "bp_sys_proxy_set"
+    fn sys_proxy_refresh() = "bp_sys_proxy_refresh"
+    fn set_upstream(url: [u8]) -> u32 = "bp_set_upstream"
+    fn get_upstream(mut out: [u8]) -> i64 = "bp_get_upstream"
+    fn icon_rgba(icon_id: u32, mut out: [u8]) -> i64 = "bp_icon_rgba"
+    fn logo_rgba(dark: u32, mut out: [u8]) -> i64 = "bp_logo_rgba"
+    fn system_lang() -> u32 = "bp_system_lang"
+}
+
+const F_METHOD: u32 = 0u32
+const F_SCHEME: u32 = 1u32
+const F_HOST: u32 = 2u32
+const F_PATH: u32 = 3u32
+const F_REQ_HEADERS: u32 = 4u32
+const F_REQ_BODY: u32 = 5u32
+const F_RES_HEADERS: u32 = 6u32
+const F_RES_BODY: u32 = 7u32
+const F_ERROR: u32 = 8u32
+const F_CONTENT_TYPE: u32 = 9u32
+const F_PROC_NAME: u32 = 10u32
+const F_TIME: u32 = 11u32
+
+const M_ID: u32 = 0u32
+const M_STATUS: u32 = 1u32
+const M_DURATION: u32 = 2u32
+const M_DECRYPTED: u32 = 3u32
+const M_REQ_LEN: u32 = 4u32
+const M_RES_LEN: u32 = 5u32
+const M_PROC_PID: u32 = 6u32
+const M_PROC_KIND: u32 = 7u32
+const M_ICON_ID: u32 = 8u32
+
+priv fn read_text(idx: u32, field: u32, cap: u64) -> str needs { Proxy } {
+    let buf = std.bytes.Bytes.zeroed(cap)
+    let n = Proxy.text(idx, field, mut buf)
+    if n <= 0i64 { return "" }
+    buf.truncate(n.to_u64())
+    buf.to_str() ?? ""
+}
+
+priv fn read_ca_path() -> str needs { Proxy } {
+    let buf = std.bytes.Bytes.zeroed(1024u64)
+    let n = Proxy.ca_path(mut buf)
+    if n <= 0i64 { return "~/.bloodmitm/ca.crt" }
+    buf.truncate(n.to_u64())
+    buf.to_str() ?? "~/.bloodmitm/ca.crt"
+}
+
+priv fn read_net_service() -> str needs { Proxy } {
+    let buf = std.bytes.Bytes.zeroed(128u64)
+    let n = Proxy.sys_proxy_service(mut buf)
+    if n <= 0i64 { return "Wi-Fi" }
+    buf.truncate(n.to_u64())
+    buf.to_str() ?? "Wi-Fi"
+}
+
+pub struct Entry {
+    idx: u32
+    id: u64
+    method: str
+    scheme: str
+    host: str
+    path: str
+    status: u32
+    duration_ms: u32
+    decrypted: bool
+    res_len: u32
+    content_type: str
+    proc_name: str
+    proc_pid: u32
+    proc_kind: u32
+    icon_id: u32
+    time_str: str
+}
+
+pub enum Msg {
+    StartPoll
+    Tick
+    Select(u32)
+    SetTab(u64)
+    FilterChange(ui.FieldChange)
+    ToggleMitm
+    ToggleSysProxy
+    ToggleCa
+    CloseCa
+    InstallCa
+    RemoveCa
+    ToggleTheme
+    SetLang(UiLang)
+    TogglePause
+    ToggleSettings
+    CloseSettings
+    ToggleNewestFirst
+    PortDraft(str)
+    ApplyPort
+    UpstreamDraft(str)
+    SetUpstreamProto(bool)
+    ApplyUpstream
+    ClearUpstream
+    ToggleWrap
+    CodeWheel { dx: f32, dy: f32, precise: bool }
+    ListWheel { dy: f32, precise: bool }
+    ScrollDrag(ui.DragEvent)
+    Replay
+    Clear
+}
+
+pub struct State {
+    port: u32 = 8888u32
+    port_draft: str = "8888"
+    port_err: str = ""
+    upstream: str = ""
+    upstream_draft: str = ""
+    upstream_socks5: bool = false
+    upstream_err: str = ""
+    mitm: bool = true
+    dark: bool = true
+    lang: UiLang = .En
+    newest_first: bool = true
+    wrap_code: bool = true
+    code_x: f32 = 0.0
+    code_y: f32 = 0.0
+    code_fade: u64 = 0u64
+    paused: bool = false
+    show_ca: bool = false
+    show_settings: bool = false
+    ca_status: u32 = 0u32
+    sys_status: u32 = 0u32
+    net_service: str = "Wi-Fi"
+    ticks: u64 = 0u64
+    caret_on: bool = true
+    scroll_y: f32 = 0.0
+    scroll_fade: u64 = 0u64
+    sb_dragging: bool = false
+    sb_origin_y: f32 = 0.0
+    win_w: f32 = 1240.0
+    win_h: f32 = 740.0
+    polling: bool = false
+    ca_path: str = ""
+    filter_field: ui.TextField = ui.TextField {}
+    tab: u64 = 0u64
+    last_seq: u64 = 0u64
+    entries: Vec<Entry> = []
+    icon_ids: Vec<ui.ImageId> = []
+    pending_icons: Vec<u32> = []
+    logo_dark: ui.ImageId = ui.ImageId.none()
+    logo_light: ui.ImageId = ui.ImageId.none()
+    selected: Option<u32> = .None
+    sel_res_lang: Lang = .Plain
+    sel_req_lang: Lang = .Plain
+    sel_res_lines: Vec<CodeLine> = []
+    sel_req_lines: Vec<CodeLine> = []
+    sel_req_hdr_lines: Vec<CodeLine> = []
+    sel_res_hdr_lines: Vec<CodeLine> = []
+    sel_res_vis: Vec<VisualLine> = []
+    sel_req_vis: Vec<VisualLine> = []
+    sel_req_hdr_vis: Vec<VisualLine> = []
+    sel_res_hdr_vis: Vec<VisualLine> = []
+    sel_error: str = ""
+    sel_curl: str = ""
+    toast: str = ""
+}
+
+priv fn rebuild_visual(mut s: State) {
+    s.sel_res_vis = build_visual_lines(s.sel_res_lines, s.wrap_code, 72u64)
+    s.sel_req_vis = build_visual_lines(s.sel_req_lines, s.wrap_code, 72u64)
+    s.sel_req_hdr_vis = build_visual_lines(s.sel_req_hdr_lines, s.wrap_code, 72u64)
+    s.sel_res_hdr_vis = build_visual_lines(s.sel_res_hdr_lines, s.wrap_code, 72u64)
+}
+
+priv fn load_selected(mut s: State, idx: u32) needs { Proxy } {
+    s.selected = .Some(idx)
+    let method = read_text(idx, F_METHOD, 32u64)
+    let scheme = read_text(idx, F_SCHEME, 16u64)
+    let host = read_text(idx, F_HOST, 256u64)
+    let path = read_text(idx, F_PATH, 1024u64)
+    let ct = read_text(idx, F_CONTENT_TYPE, 128u64)
+
+    let req_h = read_text(idx, F_REQ_HEADERS, 32768u64)
+    let raw_req = read_text(idx, F_REQ_BODY, 65536u64)
+    let pretty_req = pretty_body(raw_req)
+    let req_lang = detect_lang("", pretty_req)
+
+    let res_h = read_text(idx, F_RES_HEADERS, 32768u64)
+    let raw_res = read_text(idx, F_RES_BODY, 131072u64)
+    let pretty_res = pretty_body(raw_res)
+    let res_lang = detect_lang(ct, pretty_res)
+
+    s.sel_res_lang = res_lang
+    s.sel_req_lang = req_lang
+    s.sel_res_lines = highlight_text(pretty_res, res_lang)
+    s.sel_req_lines = highlight_text(pretty_req, req_lang)
+    s.sel_req_hdr_lines = highlight_text(req_h, .Headers)
+    s.sel_res_hdr_lines = highlight_text(res_h, .Headers)
+    rebuild_visual(mut s)
+    s.sel_error = read_text(idx, F_ERROR, 1024u64)
+    s.sel_curl = build_curl(method, scheme, host, path, raw_req)
+}
+
+priv fn queue_icon(mut s: State, icon_id: u32) {
+    if icon_id == 0u32 { return }
+    let idx = (icon_id - 1u32).to_u64()
+    if idx < s.icon_ids.len() && !s.icon_ids[idx].is_none() { return }
+    for p in s.pending_icons { if p == icon_id { return } }
+    s.pending_icons.push(icon_id)
+}
+
+priv fn upload_pending_icons(mut s: State, mut sh: ui.Window) needs { Proxy, ui.WindowHost } {
+    if s.pending_icons.len() == 0u64 { return }
+    let todo = std.mem.replace(mut s.pending_icons, [])
+    for icon_id in todo {
+        let idx = (icon_id - 1u32).to_u64()
+        while s.icon_ids.len() <= idx {
+            s.icon_ids.push(ui.ImageId.none())
+        }
+        if !s.icon_ids[idx].is_none() { continue }
+        let buf = std.bytes.Bytes.zeroed(6400u64) // 40x40x4 Retina RGBA
+        let n = Proxy.icon_rgba(icon_id, mut buf)
+        if n == 6400i64 {
+            let img = sh.upload_image(buf, 40u64, 40u64)
+            s.icon_ids[idx] = img
+        }
+    }
+}
+
+priv fn filtered_entries(entries: Vec<Entry>, newest_first: bool, q: str) -> Vec<Entry> {
+    let vis: Vec<Entry> = []
+    let total = entries.len()
+    for i in 0u64..total {
+        let k = if newest_first { total - 1u64 - i } else { i }
+        let e = entries[k].clone()
+        if matches_filter(e, q) { vis.push(move e) }
+    }
+    vis
+}
+
+priv fn filtered_count(s: State) -> u64 {
+    let needle = std.text.lower(std.text.trim(s.filter_field.value))
+    if needle.len() == 0u64 { return s.entries.len() }
+    let c: u64 = 0u64
+    for i in 0u64..s.entries.len() {
+        if matches_filter(s.entries[i], s.filter_field.value) { c += 1u64 }
+    }
+    c
+}
+
+priv fn sync_entries(mut s: State) needs { Proxy } {
+    s.ca_status = Proxy.ca_status()
+    s.sys_status = Proxy.sys_proxy_status()
+    if s.paused { return }
+    let seq: u64 = Proxy.seq()
+    if seq == s.last_seq { return }
+    s.last_seq = seq
+
+    // Anchor current viewport to the exact top visible entry ID before updating the list.
+    // This prevents any shift when requests finish in-place OR when new requests arrive above.
+    let anchor_id: u64 = 0u64
+    let anchor_rem: f32 = 0.0
+    if s.scroll_y > 0.0 && s.entries.len() > 0u64 {
+        let old_vis = filtered_entries(s.entries, s.newest_first, s.filter_field.value)
+        if old_vis.len() > 0u64 {
+            let vh = list_view_h(s.win_h)
+            let old_max = std.num.max<f32>(0.0, old_vis.len().to_f32() * 64.0 + 16.0 - vh)
+            let clamped = std.num.clamp<f32>(s.scroll_y, 0.0, old_max)
+            let fi = (clamped / 64.0).to_u64()
+            if fi < old_vis.len() {
+                anchor_id = old_vis[fi].id
+                anchor_rem = clamped - fi.to_f32() * 64.0
+            }
+        }
+    }
+
+    let n: u32 = Proxy.count()
+    let list: Vec<Entry> = []
+    for i in 0u32..n {
+        let icon_id = Proxy.meta(i, M_ICON_ID).to_u32()
+        queue_icon(mut s, icon_id)
+        let e = Entry {
+            idx: i
+            id: Proxy.meta(i, M_ID)
+            method: read_text(i, F_METHOD, 32u64)
+            scheme: read_text(i, F_SCHEME, 16u64)
+            host: read_text(i, F_HOST, 256u64)
+            path: read_text(i, F_PATH, 1024u64)
+            status: Proxy.meta(i, M_STATUS).to_u32()
+            duration_ms: Proxy.meta(i, M_DURATION).to_u32()
+            decrypted: Proxy.meta(i, M_DECRYPTED) != 0u64
+            res_len: Proxy.meta(i, M_RES_LEN).to_u32()
+            content_type: read_text(i, F_CONTENT_TYPE, 128u64)
+            proc_name: read_text(i, F_PROC_NAME, 64u64)
+            proc_pid: Proxy.meta(i, M_PROC_PID).to_u32()
+            proc_kind: Proxy.meta(i, M_PROC_KIND).to_u32()
+            icon_id: icon_id
+            time_str: read_text(i, F_TIME, 16u64)
+        }
+        list.push(move e)
+    }
+    s.entries = move list
+
+    // Restore exact pixel scroll position to the anchored entry ID (clamped to new bounds).
+    if anchor_id > 0u64 {
+        let new_vis = filtered_entries(s.entries, s.newest_first, s.filter_field.value)
+        let vh = list_view_h(s.win_h)
+        let new_max = std.num.max<f32>(0.0, new_vis.len().to_f32() * 64.0 + 16.0 - vh)
+        let found_pos: Option<u64> = .None
+        for ni in 0u64..new_vis.len() {
+            if new_vis[ni].id == anchor_id { found_pos = .Some(ni); break }
+        }
+        if found_pos is .Some(ni) {
+            s.scroll_y = std.num.clamp<f32>(ni.to_f32() * 64.0 + anchor_rem, 0.0, new_max)
+        } else {
+            s.scroll_y = std.num.clamp<f32>(s.scroll_y, 0.0, new_max)
+        }
+    }
+
+    if n > 0u32 && s.selected is .None {
+        load_selected(mut s, n - 1u32)
+    }
+}
+
+priv fn matches_filter(e: Entry, q: str) -> bool {
+    let needle = std.text.lower(std.text.trim(q))
+    if needle.len() == 0u64 { return true }
+    let hay = std.text.lower("${e.proc_name} ${e.method} ${e.scheme} ${e.host} ${e.path} ${e.status}")
+    hay.contains(needle)
+}
+
+priv fn proc_color(kind: u32) -> ui.Color {
+    if kind == 1u32 { ui.Color.srgb(56, 189, 248, 1.0) }       // Browser: sky blue
+    else if kind == 2u32 { ui.Color.srgb(52, 211, 153, 1.0) }  // CLI: emerald
+    else if kind == 3u32 { ui.Color.srgb(167, 139, 250, 1.0) } // IDE/Dev: violet
+    else if kind == 4u32 { ui.Color.srgb(148, 163, 184, 1.0) } // System: slate
+    else { ui.Color.srgb(251, 191, 36, 1.0) }                  // App: amber
+}
+
+priv fn draw_proc_icon(s: State, mut v: ui.View<Msg>, key: str, icon_id: u32, kind: u32) {
+    if icon_id > 0u32 {
+        let idx = (icon_id - 1u32).to_u64()
+        if idx < s.icon_ids.len() && !s.icon_ids[idx].is_none() {
+            v.image(key, ui.Size { w: 20.0, h: 20.0 }, s.icon_ids[idx])
+            return
+        }
+    }
+    let col = proc_color(kind)
+    let wrap = v.style(ui.Style { bg: .Some(col.scale_alpha(0.16)), border_w: 1.0, border: .Some(col.scale_alpha(0.45)), radius: 5.0 })
+    v.row(key, ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: wrap }) { mut v =>
+        v.canvas("ic", ui.Size { w: 12.0, h: 12.0 }, |mut c, _| {
+            let pen = ui.canvas.StrokeStyle { width: 1.5, ink: col }
+            ui.canvas.Ctx.ring(mut c, ui.canvas.Pt.new(6.0, 6.0), 4.0, 0.0, 6.2831855, 1.0, pen)
+        })
+    }
+}
+
+priv fn method_badge_variant(m: str) -> shadcn.BadgeVariant {
+    if m == "POST" { .Default }
+    else if m == "DELETE" { .Destructive }
+    else if m == "PUT" || m == "PATCH" { .Secondary }
+    else { .Outline }
+}
+
+priv fn status_badge_variant(code: u32) -> shadcn.BadgeVariant {
+    if code >= 200u32 && code < 300u32 { .Secondary }
+    else if code >= 400u32 || code == 0u32 { .Destructive }
+    else { .Outline }
+}
+
+priv fn tok_color(k: TokKind, dark: bool, t: shadcn.Theme) -> ui.Color {
+    if dark {
+        match k {
+            .Key     => ui.Color.srgb(125, 211, 252, 1.0) // sky-300
+            .Str     => ui.Color.srgb(134, 239, 172, 1.0) // green-300
+            .Num     => ui.Color.srgb(252, 211, 77, 1.0)  // amber-300
+            .Bool    => ui.Color.srgb(196, 181, 253, 1.0) // violet-300
+            .Punct   => ui.Color.srgb(138, 148, 166, 1.0) // slate-400
+            .Tag     => ui.Color.srgb(252, 165, 165, 1.0) // red-300
+            .Attr    => ui.Color.srgb(253, 186, 116, 1.0) // orange-300
+            .Comment => ui.Color.srgb(112, 122, 140, 1.0) // dim
+            .Heading => ui.Color.srgb(103, 232, 249, 1.0) // cyan-300
+            .Plain   => t.foreground
+        }
+    } else {
+        match k {
+            .Key     => ui.Color.srgb(3, 105, 161, 1.0)   // sky-700
+            .Str     => ui.Color.srgb(21, 128, 61, 1.0)   // green-700
+            .Num     => ui.Color.srgb(180, 83, 9, 1.0)    // amber-700
+            .Bool    => ui.Color.srgb(109, 40, 217, 1.0)  // violet-700
+            .Punct   => ui.Color.srgb(100, 116, 139, 1.0) // slate-500
+            .Tag     => ui.Color.srgb(185, 28, 28, 1.0)   // red-700
+            .Attr    => ui.Color.srgb(194, 65, 12, 1.0)   // orange-700
+            .Comment => ui.Color.srgb(148, 163, 184, 1.0) // slate-400
+            .Heading => ui.Color.srgb(14, 116, 144, 1.0)  // cyan-700
+            .Plain   => t.foreground
+        }
+    }
+}
+
+priv fn draw_code_row(mut v: ui.View<Msg>, li: u64, line: VisualLine, wrap: bool, code_x: f32, ln_st: ui.StyleId, clip_st: ui.StyleId, st_plain: ui.StyleId, st_key: ui.StyleId, st_str: ui.StyleId, st_num: ui.StyleId, st_bool: ui.StyleId, st_punct: ui.StyleId, st_tag: ui.StyleId, st_attr: ui.StyleId, st_comment: ui.StyleId, st_head: ui.StyleId) {
+    let num_s = if line.line_num > 0u64 { "${line.line_num}" } else { "" }
+    v.row_at("ln", li, ui.Box { w: .Fill, h: .Fixed(19.0), align: .Center, gap: 0.0 }) { mut v =>
+        v.text_box("num", num_s, .Fixed { pt: 34.0 }, .Fixed { pt: 18.0 }, ln_st)
+        v.spacer("sp", .Fixed { pt: 10.0 }, .Fixed { pt: 1.0 })
+        if wrap {
+            v.row("toks", ui.Box { w: .Hug, h: .Fixed(19.0), align: .Center, gap: 0.0 }) { mut v =>
+                for ti in 0u64..line.tokens.len() {
+                    let tok = line.tokens[ti].clone()
+                    let st = match tok.kind {
+                        .Key => st_key
+                        .Str => st_str
+                        .Num => st_num
+                        .Bool => st_bool
+                        .Punct => st_punct
+                        .Tag => st_tag
+                        .Attr => st_attr
+                        .Comment => st_comment
+                        .Heading => st_head
+                        .Plain => st_plain
+                    }
+                    v.text("tk_${ti}", tok.text, st)
+                }
+            }
+        } else {
+            let shift = if code_x > 0.0 { code_x } else { 0.0 }
+            let pan_w: f32 = 4000.0
+            let outer_w = std.num.max<f32>(0.0, pan_w - shift)
+            v.row("hclip", ui.Box { w: .Fill, h: .Fixed(19.0), style: clip_st }) { mut v =>
+                v.row("hshift", ui.Box { w: .Fixed(outer_w), h: .Fixed(19.0), justify: .End, style: clip_st }) { mut v =>
+                    v.row("toks", ui.Box { w: .Fixed(pan_w), h: .Fixed(19.0), align: .Center, gap: 0.0 }) { mut v =>
+                        for ti in 0u64..line.tokens.len() {
+                            let tok = line.tokens[ti].clone()
+                            let st = match tok.kind {
+                                .Key => st_key
+                                .Str => st_str
+                                .Num => st_num
+                                .Bool => st_bool
+                                .Punct => st_punct
+                                .Tag => st_tag
+                                .Attr => st_attr
+                                .Comment => st_comment
+                                .Heading => st_head
+                                .Plain => st_plain
+                            }
+                            v.text("tk_${ti}", tok.text, st)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn list_view_h(win_h: f32) -> f32 {
+    std.num.max<f32>(120.0, win_h - 168.0)
+}
+
+priv fn code_view_h(win_h: f32, has_err: bool) -> f32 {
+    let err_h: f32 = if has_err { 68.0 } else { 0.0 }
+    std.num.max<f32>(120.0, win_h - 198.0 - err_h)
+}
+
+/// Virtualized code viewer: renders only the visible rows for the current window height.
+priv fn draw_code_virtual(mut v: ui.View<Msg>, key: str, vlines: Vec<VisualLine>, wrap: bool, code_x: f32, code_y: f32, code_fade: u64, view_h: f32, t: shadcn.Theme) {
+    let box_st = v.style(ui.Style { bg: .Some(t.muted), border_w: 1.0, border: .Some(t.border), radius: t.radius_md(), clip_children: true })
+    let ln_st = v.style(ui.Style { color: .Some(t.muted_foreground), font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) })
+    let st_plain = v.style(ui.Style { color: .Some(tok_color(.Plain, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_key = v.style(ui.Style { color: .Some(tok_color(.Key, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_str = v.style(ui.Style { color: .Some(tok_color(.Str, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_num = v.style(ui.Style { color: .Some(tok_color(.Num, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_bool = v.style(ui.Style { color: .Some(tok_color(.Bool, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_punct = v.style(ui.Style { color: .Some(tok_color(.Punct, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_tag = v.style(ui.Style { color: .Some(tok_color(.Tag, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_attr = v.style(ui.Style { color: .Some(tok_color(.Attr, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_comment = v.style(ui.Style { color: .Some(tok_color(.Comment, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_head = v.style(ui.Style { color: .Some(tok_color(.Heading, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let clip_st = v.style(ui.Style { clip_children: true })
+
+    let total = vlines.len()
+    let row_h: f32 = 20.0
+    let content_h = total.to_f32() * row_h + 20.0
+    let max_y = std.num.max<f32>(0.0, content_h - view_h)
+    let cy = std.num.clamp<f32>(code_y, 0.0, max_y)
+    let first = (cy / row_h).to_u64()
+    let vis_rows = (view_h / row_h).to_u64() + 3u64
+    let end = std.num.min<u64>(total, first + vis_rows)
+    let rem = cy - first.to_f32() * row_h
+    let shown = if end > first { (end - first).to_f32() } else { 0.0 }
+    let stack_h = shown * row_h + 10.0
+    let outer_h = std.num.max<f32>(0.0, stack_h - rem)
+
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: box_st }) { mut v =>
+        v.col("c_shift", ui.Box { w: .Fill, h: .Fixed(outer_h), justify: .End, style: clip_st }) { mut v =>
+            let inner_pad = ui.Insets { left: 10.0, top: 10.0, right: 12.0, bottom: 0.0 }
+            v.col("c_list", ui.Box { w: .Fill, h: .Fixed(stack_h), pad: inner_pad, gap: 1.0 }) { mut v =>
+                for li in first..end {
+                    draw_code_row(mut v, li, vlines[li].clone(), wrap, code_x, ln_st, clip_st, st_plain, st_key, st_str, st_num, st_bool, st_punct, st_tag, st_attr, st_comment, st_head)
+                }
+            }
+        }
+        if code_fade > 0u64 && content_h > view_h {
+            let ratio = view_h / content_h
+            let thumb_h = std.num.max<f32>(28.0, view_h * ratio)
+            let frac = if max_y > 0.0 { std.num.clamp<f32>(cy / max_y, 0.0, 1.0) } else { 0.0 }
+            let thumb_y = frac * (view_h - thumb_h - 8.0) + 4.0
+            let alpha = std.num.min<f32>(0.55, code_fade.to_f32() * 0.12)
+            let thumb_st = v.style(ui.Style { bg: .Some(t.muted_foreground.scale_alpha(alpha)), radius: 3.0 })
+            v.col("csb_track", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: thumb_y, right: 3.0, bottom: 0.0 } }) { mut v =>
+                v.rect("csb_thumb", ui.Box { w: .Fixed(5.0), h: .Fixed(thumb_h), style: thumb_st })
+            }
+        }
+    }
+    v.on_input { move e =>
+        match e.kind {
+            .Wheel { dx, dy, precise, .. } => .Send(Msg.CodeWheel { dx, dy, precise })
+            _ => .Pass
+        }
+    }
+}
+
+/// Static code block for short lists (HTTP Headers).
+priv fn draw_code_static(mut v: ui.View<Msg>, key: str, vlines: Vec<VisualLine>, wrap: bool, code_x: f32, t: shadcn.Theme) {
+    let box_st = v.style(ui.Style { bg: .Some(t.muted), border_w: 1.0, border: .Some(t.border), radius: t.radius_md(), pad: ui.Insets.xy(10.0, 10.0), clip_children: true })
+    let ln_st = v.style(ui.Style { color: .Some(t.muted_foreground), font: ui.Font.aligned(11.0, ui.FACE_MONO, .Right) })
+    let st_plain = v.style(ui.Style { color: .Some(tok_color(.Plain, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_key = v.style(ui.Style { color: .Some(tok_color(.Key, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_str = v.style(ui.Style { color: .Some(tok_color(.Str, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_num = v.style(ui.Style { color: .Some(tok_color(.Num, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_bool = v.style(ui.Style { color: .Some(tok_color(.Bool, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_punct = v.style(ui.Style { color: .Some(tok_color(.Punct, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_tag = v.style(ui.Style { color: .Some(tok_color(.Tag, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_attr = v.style(ui.Style { color: .Some(tok_color(.Attr, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_comment = v.style(ui.Style { color: .Some(tok_color(.Comment, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let st_head = v.style(ui.Style { color: .Some(tok_color(.Heading, t.dark, t)), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let clip_st = v.style(ui.Style { clip_children: true })
+
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 1.0, style: box_st }) { mut v =>
+        for li in 0u64..vlines.len() {
+            draw_code_row(mut v, li, vlines[li].clone(), wrap, code_x, ln_st, clip_st, st_plain, st_key, st_str, st_num, st_bool, st_punct, st_tag, st_attr, st_comment, st_head)
+        }
+    }
+    if !wrap {
+        v.on_input { move e =>
+            match e.kind {
+                .Wheel { dx, precise, .. } => if dx != 0.0 { .Send(Msg.CodeWheel { dx, dy: 0.0, precise }) } else { .Pass }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn draw_sort_button(mut v: ui.View<Msg>, newest_first: bool, t: shadcn.Theme) {
+    let col = t.foreground
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(t.muted)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: t.radius_sm()
+    })
+    v.row("sort_btn", ui.Box { w: .Fixed(26.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(Msg.ToggleNewestFirst)
+        v.canvas("s_ic", ui.Size { w: 14.0, h: 12.0 }, |mut c, _| {
+            let pen = ui.canvas.StrokeStyle { width: 1.35, ink: col }
+            // Vertical arrow on left (↓ newest first, ↑ oldest first)
+            c.line(ui.canvas.Pt.new(3.5, 1.5), ui.canvas.Pt.new(3.5, 10.5), pen)
+            if newest_first {
+                c.line(ui.canvas.Pt.new(1.5, 8.2), ui.canvas.Pt.new(3.5, 10.5), pen)
+                c.line(ui.canvas.Pt.new(5.5, 8.2), ui.canvas.Pt.new(3.5, 10.5), pen)
+                // Wide-to-narrow bars on right
+                c.line(ui.canvas.Pt.new(7.5, 2.5), ui.canvas.Pt.new(13.0, 2.5), pen)
+                c.line(ui.canvas.Pt.new(7.5, 6.0), ui.canvas.Pt.new(11.3, 6.0), pen)
+                c.line(ui.canvas.Pt.new(7.5, 9.5), ui.canvas.Pt.new(9.6, 9.5), pen)
+            } else {
+                c.line(ui.canvas.Pt.new(1.5, 3.8), ui.canvas.Pt.new(3.5, 1.5), pen)
+                c.line(ui.canvas.Pt.new(5.5, 3.8), ui.canvas.Pt.new(3.5, 1.5), pen)
+                // Narrow-to-wide bars on right
+                c.line(ui.canvas.Pt.new(7.5, 2.5), ui.canvas.Pt.new(9.6, 2.5), pen)
+                c.line(ui.canvas.Pt.new(7.5, 6.0), ui.canvas.Pt.new(11.3, 6.0), pen)
+                c.line(ui.canvas.Pt.new(7.5, 9.5), ui.canvas.Pt.new(13.0, 9.5), pen)
+            }
+        })
+    }
+}
+
+priv fn draw_wrap_button(mut v: ui.View<Msg>, active: bool, t: shadcn.Theme) {
+    let col = if active { t.foreground } else { t.muted_foreground }
+    let st = v.style(ui.Style {
+        bg: .Some(if active { t.accent } else { ui.Color.clear() })
+        hover_bg: .Some(t.muted)
+        border_w: 1.0
+        border: .Some(if active { t.ring } else { t.border })
+        radius: t.radius_sm()
+    })
+    v.row("wrap_btn", ui.Box { w: .Fixed(26.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(Msg.ToggleWrap)
+        v.canvas("w_ic", ui.Size { w: 14.0, h: 12.0 }, |mut c, _| {
+            let pen = ui.canvas.StrokeStyle { width: 1.4, ink: col }
+            // Top line
+            c.line(ui.canvas.Pt.new(1.5, 2.5), ui.canvas.Pt.new(12.5, 2.5), pen)
+            // Middle wrapping line + hook
+            c.line(ui.canvas.Pt.new(1.5, 6.0), ui.canvas.Pt.new(10.5, 6.0), pen)
+            c.line(ui.canvas.Pt.new(10.5, 6.0), ui.canvas.Pt.new(10.5, 9.5), pen)
+            c.line(ui.canvas.Pt.new(10.5, 9.5), ui.canvas.Pt.new(7.0, 9.5), pen)
+            // Arrow head
+            c.line(ui.canvas.Pt.new(8.5, 8.0), ui.canvas.Pt.new(7.0, 9.5), pen)
+            c.line(ui.canvas.Pt.new(8.5, 11.0), ui.canvas.Pt.new(7.0, 9.5), pen)
+            // Short bottom line
+            c.line(ui.canvas.Pt.new(1.5, 9.5), ui.canvas.Pt.new(4.5, 9.5), pen)
+        })
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = shadcn.theme(.Blood, s.dark)
+    let l = tr(s.lang)
+    let root_st = v.style(ui.Style { bg: .Some(t.background) })
+    let bar_st = v.style(ui.Style {
+        bg: .Some(t.card)
+        border_w: 1.0
+        border: .Some(t.border)
+        pad: ui.Insets { left: if std.os.macos() { 96.0 } else { 16.0 }, top: 0.0, right: 16.0, bottom: 0.0 }
+    })
+    let pane_st = v.style(ui.Style { bg: .Some(t.card), border_w: 1.0, border: .Some(t.border), radius: t.radius_lg(), clip_children: true })
+
+    let t_title = v.style(ui.Style { color: .Some(t.foreground), font: t.font(14.0, ui.FACE_SEMIBOLD), text_trim: .Cap })
+    let t_sub = v.style(ui.Style { color: .Some(t.muted_foreground), font: t.font(12.0, ui.FACE_REGULAR), text_trim: .Cap })
+    let t_mono = v.style(ui.Style { color: .Some(t.foreground), font: ui.Font.sized(12.0, ui.FACE_MONO) })
+    let t_mono_dim = v.style(ui.Style { color: .Some(t.muted_foreground), font: ui.Font.sized(11.5, ui.FACE_MONO) })
+    let t_code_box = v.style(ui.Style { bg: .Some(t.muted), border_w: 1.0, border: .Some(t.border), radius: t.radius_md(), pad: ui.Insets.all(12.0) })
+
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            if !s.polling {
+                v.on_input { move _e => .Send(Msg.StartPoll) }
+            }
+
+            // ── Clean, Spacious Top Bar (54pt = exact 27pt center matching macOS unified traffic lights) ──
+            v.row("topbar", ui.Box { h: .Fixed(54.0), align: .Center, gap: 10.0, style: bar_st }) { mut v =>
+                let logo_id = if s.dark { s.logo_dark } else { s.logo_light }
+                if !logo_id.is_none() {
+                    v.image("logo", ui.Size { w: 170.0, h: 28.0 }, logo_id)
+                } else {
+                    v.text("brand", "BloodMITM", t_title)
+                }
+
+                v.space()
+
+                let sys_on = s.sys_status == 2u32
+                shadcn.switch_sized(mut v, "sys_proxy", if sys_on { l.sys_on } else { l.sys_off }, sys_on, .Lg, t, Msg.ToggleSysProxy)
+                if sys_on {
+                    shadcn.badge(mut v, "sys_st", s.net_service, .Secondary, t)
+                } else if s.sys_status == 1u32 {
+                    shadcn.badge(mut v, "sys_st", "...", .Outline, t)
+                } else if s.sys_status == 3u32 {
+                    shadcn.badge(mut v, "sys_st", l.other_proxy, .Destructive, t)
+                }
+                if s.upstream.len() > 0u64 {
+                    shadcn.badge(mut v, "up_b", "↑ ${truncate(s.upstream, 24u64)}", .Outline, t)
+                }
+                shadcn.separator_vertical(mut v, "sep1", 18.0, t)
+
+                // Status-coded CA button (green when trusted, amber when missing, blue installing, red error)
+                let (ca_col, ca_lbl) = if s.ca_status == 2u32 {
+                    (ui.Color.srgb(34, 197, 94, 1.0), l.ca_trusted.clone())
+                } else if s.ca_status == 1u32 {
+                    (ui.Color.srgb(59, 130, 246, 1.0), l.ca_installing_short.clone())
+                } else if s.ca_status == 3u32 {
+                    (t.destructive, l.ca_error_short.clone())
+                } else {
+                    (ui.Color.srgb(245, 158, 11, 1.0), l.ca_install_short.clone())
+                }
+                let ca_btn_st = v.style(ui.Style {
+                    bg: .Some(ca_col.scale_alpha(0.12))
+                    hover_bg: .Some(ca_col.scale_alpha(0.22))
+                    border_w: 1.0
+                    border: .Some(ca_col.scale_alpha(0.60))
+                    radius: t.radius_md()
+                    pad: ui.Insets.xy(10.0, 0.0)
+                })
+                let ca_dot_st = v.style(ui.Style { bg: .Some(ca_col), radius: 3.5 })
+                let ca_txt_st = v.style(ui.Style { color: .Some(t.foreground), font: t.font(12.5, ui.FACE_MEDIUM), text_trim: .Cap })
+                v.row("ca_btn", ui.Box { w: .Hug, h: .Fixed(32.0), align: .Center, gap: 7.0, style: ca_btn_st }) { mut v =>
+                    v.on_click(Msg.ToggleCa)
+                    v.rect("ca_dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: ca_dot_st })
+                    v.text("ca_txt", ca_lbl, ca_txt_st)
+                }
+
+                shadcn.button(mut v, "settings", l.settings, shadcn.ButtonProps { variant: .Outline, size: .Sm }, t, Msg.ToggleSettings)
+            }
+
+            // ── Main Split View ─────────────────────────────────────────────
+            let body_pad = v.style(ui.Style { pad: ui.Insets.all(12.0) })
+            v.row("split", ui.Box { h: .Fill, gap: 12.0, style: body_pad }) { mut v =>
+                // Left Pane: Traffic Header + Dedicated Search Filter + Request List
+                v.col("list_pane", ui.Box { w: .Fixed(390.0), h: .Fill, style: pane_st }) { mut v =>
+                    let hdr_pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
+                    v.col("list_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: hdr_pad }) { mut v =>
+                        v.row("list_hdr", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                            v.text("cnt", l.traffic, t_title)
+                            shadcn.badge(mut v, "n", "${s.entries.len()}", .Secondary, t)
+                            v.space()
+                            if s.toast.len() > 0u64 {
+                                v.text("toast", s.toast, t_sub)
+                            }
+                            draw_sort_button(mut v, s.newest_first, t)
+                            shadcn.button(mut v, "pause", if s.paused { l.resume } else { l.pause }, shadcn.ButtonProps { variant: if s.paused { .Default } else { .Outline }, size: .Xs }, t, Msg.TogglePause)
+                            shadcn.button(mut v, "clear", l.clear, shadcn.ButtonProps { variant: .Ghost, size: .Xs }, t, Msg.Clear)
+                        }
+                        // Stateful TextField with reliable Cmd+A and 600ms blinking caret
+                        let flt_font = t.font(13.5, ui.FACE_REGULAR)
+                        let flt_empty = s.filter_field.value.len() == 0u64
+                        v.stack("filter_wrap", ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
+                            let fid = v.scope_id().child("field")
+                            let frame = v.style(ui.Style { focus_for: fid, ..shadcn.input_frame(t, false, false) })
+                            v.rect("frame", ui.Box { style: frame, w: .Fill, h: .Fill })
+                            v.decorative()
+                            let fst = v.style(ui.Style {
+                                pad: ui.Insets.xy(12.0, 0.0)
+                                bg: .Some(ui.Color.clear())
+                                color: .Some(if flt_empty { t.muted_foreground } else { t.foreground })
+                                caret_ink: .Some(if s.caret_on { t.foreground } else { ui.Color.clear() })
+                                font: flt_font
+                            })
+                            v.text_field("field", if flt_empty { l.filter_placeholder } else { "Filter" }, s.filter_field, ui.FieldSpec { w: .Fill, h: .Fixed(32.0), font: .Some(flt_font), style: fst }) { move ch => Msg.FilterChange(move ch) }
+                        }
+                    }
+                    shadcn.separator(mut v, "lsep", t)
+                    // Build filtered list in selected order (newest-first or oldest-first)
+                    let vis: Vec<Entry> = []
+                    let total = s.entries.len()
+                    for i in 0u64..total {
+                        let k = if s.newest_first { total - 1u64 - i } else { i }
+                        let e = s.entries[k].clone()
+                        if matches_filter(e, s.filter_field.value) { vis.push(move e) }
+                    }
+                    let vis_count = vis.len()
+                    let row_h: f32 = 64.0
+                    let view_h = list_view_h(v.vp().h)
+                    let content_h: f32 = vis_count.to_f32() * row_h + 16.0
+                    let max_scroll = std.num.max<f32>(0.0, content_h - view_h)
+                    let sy = std.num.clamp<f32>(s.scroll_y, 0.0, max_scroll)
+                    let clip_st = v.style(ui.Style { clip_children: true })
+
+                    v.stack("scroll_wrap", ui.Box { w: .Fill, h: .Fill, style: clip_st }) { mut v =>
+                        if vis_count == 0u64 {
+                            v.col("empty_wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { mut v =>
+                                shadcn.empty(mut v, "empty_list", "⇄", l.no_requests, "${l.no_requests_hint}${s.port}", true, t) { mut v =>
+                                    shadcn.button(mut v, "open_ca", l.setup_root_ca, shadcn.ButtonProps { variant: .Outline, size: .Sm }, t, Msg.ToggleCa)
+                                }
+                            }
+                        } else {
+                            let first = (sy / row_h).to_u64()
+                            let vis_rows = (view_h / row_h).to_u64() + 3u64
+                            let end = std.num.min<u64>(vis_count, first + vis_rows)
+                            let rem = sy - first.to_f32() * row_h
+                            // Smooth subpixel vertical offset via justify: .End on a taller inner column
+                            let shown = (end - first).to_f32()
+                            let stack_h = shown * row_h + 8.0
+                            let outer_h = std.num.max<f32>(0.0, stack_h - rem)
+                            let outer_clip = v.style(ui.Style { clip_children: true })
+                            v.col("req_shift", ui.Box { w: .Fill, h: .Fixed(outer_h), justify: .End, style: outer_clip }) { mut v =>
+                                let list_pad = ui.Insets { left: 8.0, top: 8.0, right: 12.0, bottom: 0.0 }
+                                v.col("req_list", ui.Box { w: .Fill, h: .Fixed(stack_h), pad: list_pad, gap: 6.0 }) { mut v =>
+                                    for vi in first..end {
+                                        let e = vis[vi].clone()
+                                        let is_sel = match s.selected { .Some(si) => si == e.idx, .None => false }
+                                        let row_st = v.style(ui.Style {
+                                            bg: .Some(if is_sel { t.accent } else { t.card })
+                                            hover_bg: .Some(if is_sel { t.accent } else { t.muted })
+                                            border_w: 1.0
+                                            border: .Some(if is_sel { t.ring } else { t.border })
+                                            radius: t.radius_md()
+                                            pad: ui.Insets.xy(10.0, 7.0)
+                                        })
+                                        let idx_val = e.idx
+                                        v.col_at("req", e.id, ui.Box { h: .Fixed(58.0), gap: 4.0, justify: .Center, style: row_st }) { mut v =>
+                                            v.on_click(Msg.Select(idx_val))
+                                            v.row("r1", ui.Box { h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                                                draw_proc_icon(s, mut v, "pi", e.icon_id, e.proc_kind)
+                                                shadcn.badge(mut v, "m", e.method, method_badge_variant(e.method), t)
+                                                if e.scheme == "https" {
+                                                    shadcn.badge(mut v, "tls", if e.decrypted { "TLS" } else { "TUN" }, if e.decrypted { .Default } else { .Outline }, t)
+                                                }
+                                                v.text("h", truncate(e.host, 19u64), t_title)
+                                                v.space()
+                                                let st_txt = if e.status > 0u32 { "${e.status}" } else { "ERR" }
+                                                shadcn.badge(mut v, "st", st_txt, status_badge_variant(e.status), t)
+                                            }
+                                            v.row("r2", ui.Box { h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                                                v.text("tm", e.time_str, t_mono_dim)
+                                                v.text("pn", truncate(e.proc_name, 12u64), t_sub)
+                                                v.text("p", truncate(e.path, 22u64), t_mono_dim)
+                                                v.space()
+                                                v.text("ms", "${e.duration_ms}ms", t_sub)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // Mouse-draggable macOS-style overlay scrollbar thumb (1s hold + 0.5s smooth fade)
+                        if (s.scroll_fade > 0u64 || s.sb_dragging) && content_h > view_h {
+                            let ratio = view_h / content_h
+                            let thumb_h = std.num.max<f32>(36.0, view_h * ratio)
+                            let frac = if max_scroll > 0.0 { std.num.clamp<f32>(sy / max_scroll, 0.0, 1.0) } else { 0.0 }
+                            let thumb_y = frac * (view_h - thumb_h - 8.0) + 4.0
+                            let alpha = if s.sb_dragging { 0.85 } else if s.scroll_fade >= 5u64 { 0.62 } else { s.scroll_fade.to_f32() * 0.12 }
+                            let thumb_st = v.style(ui.Style {
+                                bg: .Some(t.muted_foreground.scale_alpha(alpha))
+                                hover_bg: .Some(t.muted_foreground.scale_alpha(0.82))
+                                radius: 3.5
+                                fade_exit: true
+                            })
+                            v.col("sb_track", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: 0.0, top: thumb_y, right: 1.0, bottom: 0.0 } }) { mut v =>
+                                v.row("sb_hit", ui.Box { w: .Fixed(14.0), h: .Fixed(thumb_h), align: .Center, justify: .Center }) { mut v =>
+                                    v.on_drag { ev => .Some(Msg.ScrollDrag(ev)) }
+                                    v.rect("sb_thumb", ui.Box { w: .Fixed(if s.sb_dragging { 7.0 } else { 6.0 }), h: .Fixed(thumb_h), style: thumb_st })
+                                }
+                            }
+                        }
+                    }
+                    v.on_input { move e =>
+                        match e.kind {
+                            .Wheel { dy, precise, .. } => .Send(Msg.ListWheel { dy, precise })
+                            _ => .Pass
+                        }
+                    }
+                }
+
+                // Right Pane: Inspector (with Replay + Syntax Highlighting)
+                v.col("detail_pane", ui.Box { w: .Fill, h: .Fill, style: pane_st }) { mut v =>
+                    if s.selected is .Some(si) {
+                        let found_idx: Option<u64> = .None
+                        for i in 0u64..s.entries.len() {
+                            if s.entries[i].idx == si { found_idx = .Some(i); break }
+                        }
+                        if found_idx is .Some(fi) {
+                            let e = s.entries[fi].clone()
+                            let head_pad = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
+                            v.col("det_hdr", ui.Box { h: .Hug, gap: 10.0, style: head_pad }) { mut v =>
+                                v.row("url_row", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                                    draw_proc_icon(s, mut v, "dpi", e.icon_id, e.proc_kind)
+                                    shadcn.badge(mut v, "dm", e.method, method_badge_variant(e.method), t)
+                                    v.text("du", truncate("${e.scheme}://${e.host}${e.path}", 52u64), t_title)
+                                    v.space()
+                                    shadcn.badge(mut v, "ds", "${e.status}", status_badge_variant(e.status), t)
+                                    v.text("dt", "${e.duration_ms}ms · ${e.res_len}B", t_sub)
+                                    shadcn.button(mut v, "replay", l.replay, shadcn.ButtonProps { variant: .Secondary, size: .Xs }, t, Msg.Replay)
+                                }
+                                v.row("tab_row", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                                    v.row("tabs_wrap", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                                        shadcn.tabs_list(mut v, "tabs", [l.tab_response.clone(), l.tab_request.clone(), l.tab_headers.clone(), l.tab_curl.clone()], s.tab, .Line, t) { i => Msg.SetTab(i) }
+                                    }
+                                    v.space()
+                                    if v.vp().w >= 1020.0 {
+                                        let proc_lbl = if e.proc_pid > 0u32 { "${truncate(e.proc_name, 14u64)} (${e.proc_pid})" } else { truncate(e.proc_name, 14u64) }
+                                        shadcn.badge(mut v, "proc_b", proc_lbl, .Secondary, t)
+                                    }
+                                    if s.tab == 0u64 {
+                                        shadcn.badge(mut v, "lang", lang_name(s.sel_res_lang), .Outline, t)
+                                    } else if s.tab == 1u64 {
+                                        shadcn.badge(mut v, "lang", lang_name(s.sel_req_lang), .Outline, t)
+                                    }
+                                    draw_wrap_button(mut v, s.wrap_code, t)
+                                }
+                            }
+                            shadcn.separator(mut v, "dsep", t)
+
+                            if s.tab == 0u64 || s.tab == 1u64 {
+                                let cv_h = code_view_h(v.vp().h, s.sel_error.len() > 0u64)
+                                v.col("body_virt", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+                                    if s.sel_error.len() > 0u64 {
+                                        shadcn.alert(mut v, "err_alert", .Destructive, "!", l.req_error, s.sel_error, t)
+                                    }
+                                    if s.tab == 0u64 {
+                                        draw_code_virtual(mut v, "res_code", s.sel_res_vis, s.wrap_code, s.code_x, s.code_y, s.code_fade, cv_h, t)
+                                    } else {
+                                        draw_code_virtual(mut v, "req_code", s.sel_req_vis, s.wrap_code, s.code_x, s.code_y, s.code_fade, cv_h, t)
+                                    }
+                                }
+                            } else {
+                                v.scroll("body_scroll", ui.Box { h: .Fill, pad: ui.Insets.all(14.0), gap: 12.0 }, { mut v =>
+                                    if s.sel_error.len() > 0u64 {
+                                        shadcn.alert(mut v, "err_alert", .Destructive, "!", l.req_error, s.sel_error, t)
+                                    }
+                                    if s.tab == 2u64 {
+                                        v.text("h1", l.req_headers, t_title)
+                                        draw_code_static(mut v, "rh_code", s.sel_req_hdr_vis, s.wrap_code, s.code_x, t)
+                                        v.text("h2", l.res_headers, t_title)
+                                        draw_code_static(mut v, "sh_code", s.sel_res_hdr_vis, s.wrap_code, s.code_x, t)
+                                    } else {
+                                        v.text("h3", l.replay_curl, t_title)
+                                        v.col("cb_box", ui.Box { w: .Fill, h: .Hug, style: t_code_box }) { mut v =>
+                                            v.text_box("cb", s.sel_curl, .Fill, .Hug, t_mono)
+                                        }
+                                    }
+                                })
+                            }
+                        } else {
+                            v.col("no_sel", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+                                shadcn.empty(mut v, "em1", "◎", l.select_req, l.select_req_hint, false, t) { _v => () }
+                            }
+                        }
+                    } else {
+                        v.col("no_sel2", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+                            shadcn.empty(mut v, "em2", "◎", l.ready_title, l.ready_hint, false, t) { mut v =>
+                                shadcn.button(mut v, "ca_btn2", l.setup_local_ca, shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, Msg.ToggleCa)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Settings Dialog (shadcn.dialog) ─────────────────────────────────
+        shadcn.dialog(mut v, "settings_dialog", s.show_settings, 500.0, t, Msg.CloseSettings) { mut v =>
+            shadcn.dialog_header(mut v, "set_head", l.set_title, l.set_desc, t)
+            v.col("set_body", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+                v.col("port_sec", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.text("port_lbl", l.port_label, t_title)
+                    v.row("port_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                        shadcn.input(mut v, "port_in", "Port", s.port_draft, shadcn.InputProps { placeholder: "7777", h: 34.0 }, t) { move txt => Msg.PortDraft(move txt) }
+                        shadcn.button(mut v, "port_apply", l.apply, shadcn.ButtonProps { variant: .Default, size: .Sm }, t, Msg.ApplyPort)
+                    }
+                    if s.port_err.len() > 0u64 {
+                        shadcn.alert(mut v, "port_err", .Destructive, "!", l.req_error, s.port_err, t)
+                    }
+                }
+                shadcn.separator(mut v, "set_su", t)
+                v.col("up_sec", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                    v.text("up_lbl", l.up_label, t_title)
+                    let seg_bg = v.style(ui.Style { bg: .Some(t.muted), border_w: 1.0, border: .Some(t.border), radius: t.radius_md(), pad: ui.Insets.all(3.0) })
+                    let seg_on = v.style(ui.Style { bg: .Some(t.primary), radius: t.radius_sm(), pad: ui.Insets.xy(7.0, 0.0) })
+                    let seg_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.accent), radius: t.radius_sm(), pad: ui.Insets.xy(7.0, 0.0) })
+                    let seg_t_on = v.style(ui.Style { color: .Some(t.primary_foreground), font: t.font(11.5, ui.FACE_SEMIBOLD), text_trim: .Cap })
+                    let seg_t_off = v.style(ui.Style { color: .Some(t.muted_foreground), font: t.font(11.5, ui.FACE_MEDIUM), text_trim: .Cap })
+                    let clr_st = v.style(ui.Style { bg: .Some(t.muted), hover_bg: .Some(t.accent), radius: 10.0 })
+                    v.row("up_row", ui.Box { w: .Fill, h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
+                        v.row("up_seg", ui.Box { w: .Hug, h: .Fixed(34.0), align: .Center, gap: 2.0, style: seg_bg }) { mut v =>
+                            v.row("up_http", ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, style: if !s.upstream_socks5 { seg_on } else { seg_off } }) { mut v =>
+                                v.on_click(Msg.SetUpstreamProto(false))
+                                v.text("ht", "HTTP", if !s.upstream_socks5 { seg_t_on } else { seg_t_off })
+                            }
+                            v.row("up_s5", ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, style: if s.upstream_socks5 { seg_on } else { seg_off } }) { mut v =>
+                                v.on_click(Msg.SetUpstreamProto(true))
+                                v.text("s5", "SOCKS5", if s.upstream_socks5 { seg_t_on } else { seg_t_off })
+                            }
+                        }
+                        v.stack("up_in_wrap", ui.Box { w: .Fill, h: .Fixed(34.0) }) { mut v =>
+                            shadcn.input(mut v, "up_in", "Upstream", s.upstream_draft, shadcn.InputProps { placeholder: l.up_placeholder.clone(), h: 34.0 }, t) { move txt => Msg.UpstreamDraft(move txt) }
+                            if s.upstream_draft.len() > 0u64 {
+                                v.row("up_clr_pos", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 7.0, bottom: 0.0 } }) { mut v =>
+                                    v.row("up_clr", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: clr_st }) { mut v =>
+                                        v.on_click(Msg.ClearUpstream)
+                                        v.canvas("clr_x", ui.Size { w: 10.0, h: 10.0 }, |mut c, _| {
+                                            let pen = ui.canvas.StrokeStyle { width: 1.5, ink: t.muted_foreground }
+                                            c.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(8.0, 8.0), pen)
+                                            c.line(ui.canvas.Pt.new(8.0, 2.0), ui.canvas.Pt.new(2.0, 8.0), pen)
+                                        })
+                                    }
+                                }
+                            }
+                        }
+                        shadcn.button(mut v, "up_apply", l.apply, shadcn.ButtonProps { variant: .Default, size: .Sm }, t, Msg.ApplyUpstream)
+                    }
+                    if s.upstream_err.len() > 0u64 {
+                        shadcn.alert(mut v, "up_err", .Destructive, "!", l.req_error, s.upstream_err, t)
+                    }
+                }
+                shadcn.separator(mut v, "set_s0", t)
+                v.row("lang_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.col("lang_t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("lg1", l.lang_title, t_title)
+                        v.text("lg2", l.lang_desc, t_sub)
+                    }
+                    shadcn.button(mut v, "lg_en", "English", shadcn.ButtonProps { variant: if s.lang == .En { .Default } else { .Outline }, size: .Xs }, t, Msg.SetLang(.En))
+                    shadcn.button(mut v, "lg_ru", "Русский", shadcn.ButtonProps { variant: if s.lang == .Ru { .Default } else { .Outline }, size: .Xs }, t, Msg.SetLang(.Ru))
+                }
+                shadcn.separator(mut v, "set_s2", t)
+                v.row("theme_row", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                    v.col("theme_t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("tl1", l.dark_title, t_title)
+                        v.text("tl2", l.dark_desc, t_sub)
+                    }
+                    shadcn.switch_sized(mut v, "thm_sw", "", s.dark, .Lg, t, Msg.ToggleTheme)
+                }
+            }
+            shadcn.dialog_footer(mut v, "set_foot") { mut v =>
+                shadcn.button(mut v, "set_ok", l.done, shadcn.ButtonProps { variant: .Outline, size: .Sm }, t, Msg.CloseSettings)
+            }
+        }
+
+        // ── Local Root CA Setup Dialog (shadcn.dialog) ──────────────────────
+        shadcn.dialog(mut v, "ca_dialog", s.show_ca, 620.0, t, Msg.CloseCa) { mut v =>
+            shadcn.dialog_header(mut v, "ca_head", l.ca_title, l.ca_desc, t)
+            let st_code = s.ca_status
+            let (st_col, st_title, st_desc) = if st_code == 2u32 {
+                (ui.Color.srgb(34, 197, 94, 1.0), l.ca_st_trusted_t.clone(), l.ca_st_trusted_d.clone())
+            } else if st_code == 1u32 {
+                (ui.Color.srgb(59, 130, 246, 1.0), l.ca_st_wait_t.clone(), l.ca_st_wait_d.clone())
+            } else if st_code == 3u32 {
+                (t.destructive, l.ca_st_err_t.clone(), l.ca_st_err_d.clone())
+            } else {
+                (ui.Color.srgb(245, 158, 11, 1.0), l.ca_st_none_t.clone(), "${l.ca_st_none_d}${s.ca_path}")
+            }
+            let st_card = v.style(ui.Style {
+                bg: .Some(t.card)
+                border_w: 1.0
+                border: .Some(if st_code == 3u32 { t.destructive } else if st_code == 2u32 { ui.Color.srgb(34, 197, 94, 0.45) } else { t.border })
+                radius: t.radius_md()
+                pad: ui.Insets.xy(14.0, 12.0)
+            })
+            let icon_bg = v.style(ui.Style { bg: .Some(st_col.scale_alpha(0.16)), border_w: 1.0, border: .Some(st_col.scale_alpha(0.55)), radius: 14.0 })
+            let st_t_style = v.style(ui.Style { color: .Some(if st_code == 3u32 { t.destructive } else { t.foreground }), font: t.font(13.5, ui.FACE_SEMIBOLD), text_trim: .Cap })
+            v.row("ca_st_card", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: st_card }) { mut v =>
+                v.row("ca_icon_wrap", ui.Box { w: .Fixed(28.0), h: .Fixed(28.0), align: .Center, justify: .Center, style: icon_bg }) { mut v =>
+                    v.canvas("ca_icon", ui.Size { w: 16.0, h: 16.0 }, |mut c, _| {
+                        let pen = ui.canvas.StrokeStyle { width: 2.0, ink: st_col }
+                        if st_code == 2u32 {
+                            c.line(ui.canvas.Pt.new(3.0, 8.5), ui.canvas.Pt.new(6.5, 12.0), pen)
+                            c.line(ui.canvas.Pt.new(6.5, 12.0), ui.canvas.Pt.new(13.0, 4.5), pen)
+                        } else if st_code == 1u32 {
+                            ui.canvas.Ctx.ring(mut c, ui.canvas.Pt.new(8.0, 8.0), 5.0, 0.0, 4.7, 1.0, pen)
+                        } else if st_code == 3u32 {
+                            c.line(ui.canvas.Pt.new(4.0, 4.0), ui.canvas.Pt.new(12.0, 12.0), pen)
+                            c.line(ui.canvas.Pt.new(12.0, 4.0), ui.canvas.Pt.new(4.0, 12.0), pen)
+                        } else {
+                            c.line(ui.canvas.Pt.new(8.0, 3.0), ui.canvas.Pt.new(8.0, 9.2), pen)
+                            c.line(ui.canvas.Pt.new(8.0, 12.2), ui.canvas.Pt.new(8.0, 13.4), pen)
+                        }
+                    })
+                }
+                v.col("ca_st_txt", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.text("ca_st_t", st_title, st_t_style)
+                    v.text_box("ca_st_d", st_desc, .Fill, .Hug, t_sub)
+                }
+            }
+            v.col("ca_cmds", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: t_code_box }) { mut v =>
+                v.text("c1_l", l.ca_curl_label, t_sub)
+                v.text_box("c1", "curl --cacert ${s.ca_path} -x http://127.0.0.1:${s.port} https://api.github.com/zen", .Fill, .Hug, t_mono)
+            }
+            shadcn.dialog_footer(mut v, "ca_foot") { mut v =>
+                if s.ca_status == 2u32 {
+                    shadcn.button(mut v, "ca_rm", l.ca_remove_btn, shadcn.ButtonProps { variant: .Destructive, size: .Sm }, t, Msg.RemoveCa)
+                } else {
+                    let busy = s.ca_status == 1u32
+                    shadcn.button(mut v, "ca_inst", if busy { l.ca_installing_btn } else { l.ca_install_btn }, shadcn.ButtonProps { variant: .Default, size: .Sm, disabled: busy }, t, Msg.InstallCa)
+                }
+                shadcn.button(mut v, "ca_ok", l.close, shadcn.ButtonProps { variant: .Outline, size: .Sm }, t, Msg.CloseCa)
+            }
+        }
+    }
+}
+
+priv fn prefs_path() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "${home}/.bloodmitm/prefs.txt"
+}
+
+priv fn save_prefs(s: State) needs { std.sys.Env, std.sys.Fs } {
+    let lang_s = if s.lang == .Ru { "ru" } else { "en" }
+    let dark_s = if s.dark { "1" } else { "0" }
+    let new_s = if s.newest_first { "1" } else { "0" }
+    let wrap_s = if s.wrap_code { "1" } else { "0" }
+    let body = "lang=${lang_s}\ndark=${dark_s}\nnewest=${new_s}\nwrap=${wrap_s}\nport=${s.port}\nupstream=${s.upstream}\n"
+    let raw = std.bytes.of_str(body)
+    let _ = try std.sys.Fs.write_atomic(prefs_path(), raw.view_of())
+}
+
+priv fn split_upstream(u: str) -> (bool, str) {
+    let low = std.text.lower(u)
+    if low.starts_with("socks5h://") { return (true, u[10..u.len()].clone()) }
+    if low.starts_with("socks5://") { return (true, u[9..u.len()].clone()) }
+    if low.starts_with("http://") { return (false, u[7..u.len()].clone()) }
+    (false, u.clone())
+}
+
+priv fn load_prefs_into(mut s: State) needs { Proxy, std.sys.Env, std.sys.Fs } {
+    let txt = std.sys.Fs.read_text(prefs_path()) catch { _ => return }
+    for line in std.text.split(txt, "\n") {
+        if line == "lang=ru" { s.lang = .Ru }
+        else if line == "lang=en" { s.lang = .En }
+        else if line == "dark=0" { s.dark = false }
+        else if line == "dark=1" { s.dark = true }
+        else if line == "newest=0" { s.newest_first = false }
+        else if line == "newest=1" { s.newest_first = true }
+        else if line == "wrap=0" { s.wrap_code = false }
+        else if line == "wrap=1" { s.wrap_code = true }
+        else if line.starts_with("upstream=") {
+            let u = std.text.trim(line[9..line.len()].clone())
+            if u.len() > 0u64 {
+                let raw = std.bytes.of_str(u)
+                if Proxy.set_upstream(raw.view_of()) == 1u32 {
+                    let buf = std.bytes.Bytes.zeroed(320u64)
+                    let n = Proxy.get_upstream(mut buf)
+                    if n > 0i64 {
+                        buf.truncate(n.to_u64())
+                        s.upstream = buf.to_str() ?? u
+                        let (is_s5, hp) = split_upstream(s.upstream)
+                        s.upstream_socks5 = is_s5
+                        s.upstream_draft = move hp
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn load_saved_port() -> u32 needs { std.sys.Env, std.sys.Fs } {
+    let txt = std.sys.Fs.read_text(prefs_path()) catch { _ => return 0u32 }
+    for line in std.text.split(txt, "\n") {
+        if line.starts_with("port=") {
+            let p = std.num.parse_u64(line[5..line.len()].clone()) ?? 0u64
+            if p >= 1024u64 && p <= 65535u64 { return p.to_u32() }
+        }
+    }
+    0u32
+}
+
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { Proxy, std.sys.Env, std.sys.Fs } {
+    match move msg {
+        .StartPoll => {
+            if !s.polling {
+                s.polling = true
+                sync_entries(mut s)
+                cmds.after(std.time.millis(150), Msg.Tick)
+            }
+        }
+        .Tick => {
+            s.ticks += 1u64
+            if s.scroll_fade > 0u64 && !s.sb_dragging { s.scroll_fade -= 1u64 }
+            if s.code_fade > 0u64 { s.code_fade -= 1u64 }
+            if (s.ticks % 3u64) == 0u64 { s.caret_on = !s.caret_on }
+            if (s.ticks % 16u64) == 0u64 {
+                Proxy.sys_proxy_refresh()
+            }
+            sync_entries(mut s)
+            let next_ms = if s.scroll_fade > 0u64 || s.code_fade > 0u64 { 100 } else { 250 }
+            cmds.after(std.time.millis(next_ms), Msg.Tick)
+        }
+        .Select(idx) => {
+            load_selected(mut s, idx)
+            s.code_x = 0.0
+            s.code_y = 0.0
+            s.toast = ""
+        }
+        .SetTab(t) => {
+            s.tab = t
+            s.code_x = 0.0
+            s.code_y = 0.0
+        }
+        .FilterChange(ch) => {
+            s.filter_field.apply_change(ch)
+            s.caret_on = true
+            s.scroll_y = 0.0
+        }
+        .ToggleMitm => {
+            s.mitm = !s.mitm
+            Proxy.set_mitm(if s.mitm { 1u32 } else { 0u32 })
+        }
+        .ToggleSysProxy => {
+            let l = tr(s.lang)
+            let turn_on = s.sys_status != 2u32
+            let _ = Proxy.sys_proxy_set(if turn_on { 1u32 } else { 0u32 })
+            s.sys_status = Proxy.sys_proxy_status()
+            s.toast = if turn_on { l.toast_enabling } else { l.toast_disabling }
+            if !s.polling {
+                s.polling = true
+                cmds.after(std.time.millis(150), Msg.Tick)
+            }
+        }
+        .ToggleCa => { s.ca_status = Proxy.ca_status(); s.show_ca = !s.show_ca }
+        .CloseCa => s.show_ca = false
+        .InstallCa => {
+            let _ = Proxy.install_ca()
+            s.ca_status = Proxy.ca_status()
+            if !s.polling {
+                s.polling = true
+                cmds.after(std.time.millis(150), Msg.Tick)
+            }
+        }
+        .RemoveCa => {
+            let _ = Proxy.remove_ca()
+            s.ca_status = Proxy.ca_status()
+            if !s.polling {
+                s.polling = true
+                cmds.after(std.time.millis(150), Msg.Tick)
+            }
+        }
+        .ToggleTheme => {
+            s.dark = !s.dark
+            save_prefs(s)
+        }
+        .SetLang(nl) => {
+            s.lang = nl
+            save_prefs(s)
+        }
+        .TogglePause => {
+            s.paused = !s.paused
+            if !s.paused { sync_entries(mut s) }
+        }
+        .ToggleSettings => {
+            s.show_settings = !s.show_settings
+            s.port_draft = "${s.port}"
+            s.port_err = ""
+            if s.upstream.len() > 0u64 {
+                let (is_s5, hp) = split_upstream(s.upstream)
+                s.upstream_socks5 = is_s5
+                s.upstream_draft = move hp
+            } else {
+                s.upstream_draft = ""
+            }
+            s.upstream_err = ""
+        }
+        .CloseSettings => s.show_settings = false
+        .ToggleNewestFirst => {
+            s.newest_first = !s.newest_first
+            s.scroll_y = 0.0
+            save_prefs(s)
+        }
+        .PortDraft(txt) => {
+            s.port_draft = move txt
+            s.port_err = ""
+        }
+        .ApplyPort => {
+            let l = tr(s.lang)
+            let p = std.num.parse_u64(std.text.trim(s.port_draft)) ?? 0u64
+            if p < 1024u64 || p > 65535u64 {
+                s.port_err = l.port_err_range
+            } else {
+                let bound = Proxy.restart(p.to_u32())
+                if bound == 0u32 {
+                    s.port_err = "${l.port_err_bind}${p}"
+                } else {
+                    s.port = bound
+                    s.port_draft = "${bound}"
+                    s.port_err = ""
+                    s.toast = ":${bound}"
+                    save_prefs(s)
+                }
+            }
+        }
+        .UpstreamDraft(txt) => {
+            s.upstream_draft = move txt
+            s.upstream_err = ""
+        }
+        .SetUpstreamProto(is_s5) => {
+            s.upstream_socks5 = is_s5
+            s.upstream_err = ""
+        }
+        .ApplyUpstream => {
+            let l = tr(s.lang)
+            let trimmed = std.text.trim(s.upstream_draft)
+            let full = if trimmed.len() == 0u64 {
+                ""
+            } else {
+                let low = std.text.lower(trimmed)
+                if low.starts_with("http://") || low.starts_with("socks5://") || low.starts_with("socks5h://") {
+                    trimmed.clone()
+                } else if s.upstream_socks5 {
+                    "socks5://${trimmed}"
+                } else {
+                    "http://${trimmed}"
+                }
+            }
+            let raw = std.bytes.of_str(full)
+            if Proxy.set_upstream(raw.view_of()) == 1u32 {
+                let buf = std.bytes.Bytes.zeroed(320u64)
+                let n = Proxy.get_upstream(mut buf)
+                if n > 0i64 {
+                    buf.truncate(n.to_u64())
+                    s.upstream = buf.to_str() ?? full
+                    let (is_s5, hp) = split_upstream(s.upstream)
+                    s.upstream_socks5 = is_s5
+                    s.upstream_draft = move hp
+                } else {
+                    s.upstream = ""
+                    s.upstream_draft = ""
+                }
+                s.upstream_err = ""
+                s.toast = if s.upstream.len() > 0u64 { l.up_saved } else { l.up_cleared }
+                save_prefs(s)
+            } else {
+                s.upstream_err = l.up_err
+            }
+        }
+        .ClearUpstream => {
+            let l = tr(s.lang)
+            let empty = std.bytes.of_str("")
+            let _ = Proxy.set_upstream(empty.view_of())
+            s.upstream = ""
+            s.upstream_draft = ""
+            s.upstream_err = ""
+            s.toast = l.up_cleared
+            save_prefs(s)
+        }
+        .ToggleWrap => {
+            s.wrap_code = !s.wrap_code
+            s.code_x = 0.0
+            s.code_y = 0.0
+            rebuild_visual(mut s)
+            save_prefs(s)
+        }
+        .CodeWheel { dx, dy, precise } => {
+            let dy_px = if precise { dy } else { dy * 28.0 }
+            let dx_px = if precise { dx } else { dx * 28.0 }
+            if dy_px != 0.0 {
+                let total = if s.tab == 0u64 { s.sel_res_vis.len() } else { s.sel_req_vis.len() }
+                let vh = code_view_h(s.win_h, s.sel_error.len() > 0u64)
+                let max_y = std.num.max<f32>(0.0, total.to_f32() * 20.0 + 20.0 - vh)
+                s.code_y = std.num.clamp<f32>(s.code_y + dy_px, 0.0, max_y)
+                s.code_fade = 15u64
+            }
+            if !s.wrap_code && dx_px != 0.0 {
+                s.code_x = std.num.clamp<f32>(s.code_x + dx_px, 0.0, 3600.0)
+            }
+        }
+        .ListWheel { dy, precise } => {
+            let delta = if precise { dy } else { dy * 28.0 }
+            let vh = list_view_h(s.win_h)
+            let cnt = filtered_count(s)
+            let max_s = std.num.max<f32>(0.0, cnt.to_f32() * 64.0 + 16.0 - vh)
+            s.scroll_y = std.num.clamp<f32>(s.scroll_y + delta, 0.0, max_s)
+            s.scroll_fade = 15u64
+        }
+        .ScrollDrag(ev) => {
+            let cnt = filtered_count(s)
+            let content_h = cnt.to_f32() * 64.0 + 16.0
+            let view_h = list_view_h(s.win_h)
+            let max_s = std.num.max<f32>(0.0, content_h - view_h)
+            let ratio = if content_h > 0.0 { view_h / content_h } else { 1.0 }
+            let thumb_h = std.num.max<f32>(36.0, view_h * ratio)
+            let track = std.num.max<f32>(1.0, view_h - thumb_h - 8.0)
+            match ev.kind {
+                ui.DragKind.Start => {
+                    s.sb_dragging = true
+                    s.sb_origin_y = s.scroll_y
+                    s.scroll_fade = 15u64
+                }
+                ui.DragKind.Move => {
+                    let dy = ev.y - ev.start_y
+                    s.scroll_y = std.num.clamp<f32>(s.sb_origin_y + (dy / track) * max_s, 0.0, max_s)
+                    s.scroll_fade = 15u64
+                }
+                ui.DragKind.End | ui.DragKind.Cancel => {
+                    s.sb_dragging = false
+                    s.scroll_fade = 10u64
+                }
+            }
+        }
+        .Replay => {
+            let l = tr(s.lang)
+            if s.selected is .Some(idx) {
+                let ok = Proxy.replay(idx)
+                s.toast = if ok != 0u32 { l.toast_replaying } else { l.toast_no_replay }
+            }
+        }
+        .Clear => {
+            let l = tr(s.lang)
+            Proxy.clear()
+            s.last_seq = 0u64
+            s.entries = []
+            s.selected = .None
+            s.scroll_y = 0.0
+            s.toast = l.toast_cleared
+        }
+    }
+    move cmds
+}
+
+pub fn main() -> u8 {
+    provide { Proxy, ui.WindowHost, std.sys.Host } {
+        let args = std.os.args()
+        let saved_port = load_saved_port()
+        let port: u32 = if saved_port > 0u32 { saved_port } else { 8888u32 }
+        let headless: bool = false
+        for a in args {
+            if a == "--headless" {
+                headless = true
+            } else {
+                let p = std.num.parse_u64(a) ?? 0u64
+                if p > 0u64 && p <= 65535u64 { port = p.to_u32() }
+            }
+        }
+
+        let bound = Proxy.start(port)
+        if bound == 0u32 {
+            std.sys.Stdio.eprintln("BloodMITM: failed to bind 127.0.0.1:${port}")
+            return 1u8
+        }
+        let ca = read_ca_path()
+        std.sys.Stdio.eprintln("BloodMITM listening on http://127.0.0.1:${bound} (CA: ${ca})")
+
+        if headless {
+            let seen: u32 = 0u32
+            while true {
+                std.sys.Clock.sleep(std.time.millis(100))
+                let cur = Proxy.count()
+                while seen < cur {
+                    let m = read_text(seen, F_METHOD, 32u64)
+                    let sc = read_text(seen, F_SCHEME, 16u64)
+                    let h = read_text(seen, F_HOST, 256u64)
+                    let p = read_text(seen, F_PATH, 1024u64)
+                    let st = Proxy.meta(seen, M_STATUS)
+                    let ms = Proxy.meta(seen, M_DURATION)
+                    let dec = Proxy.meta(seen, M_DECRYPTED)
+                    let pn = read_text(seen, F_PROC_NAME, 64u64)
+                    let pp = Proxy.meta(seen, M_PROC_PID)
+                    let _ = try std.sys.Stdio.write_out("[#${seen}] [${pn} pid=${pp}] ${m} ${sc}://${h}${p} -> ${st} (${ms}ms, decrypted=${dec})\n")
+                    seen += 1u32
+                }
+            }
+            return 0u8
+        }
+
+        let sys_lang: UiLang = if Proxy.system_lang() == 1u32 { .Ru } else { .En }
+        let state = State {
+            port: bound
+            port_draft: "${bound}"
+            mitm: true
+            dark: true
+            lang: sys_lang
+            newest_first: true
+            show_ca: false
+            ca_status: Proxy.ca_status()
+            sys_status: Proxy.sys_proxy_status()
+            net_service: read_net_service()
+            ca_path: ca
+        }
+        load_prefs_into(mut state)
+        let w: f32 = 1240.0
+        let h: f32 = 740.0
+        let sh = ui.Window.open(w, h, "BloodMITM", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true })
+        if !sh.is_open() {
+            Proxy.stop()
+            return 2u8
+        }
+        let _ = sh.set_min_size(860.0, 520.0)
+        // Upload 2x Retina BloodMITM logos in Audiowide (dark & light variants)
+        let logo_buf = std.bytes.Bytes.zeroed(76160u64) // 340 * 56 * 4
+        if Proxy.logo_rgba(1u32, mut logo_buf) == 76160i64 {
+            state.logo_dark = sh.upload_image(logo_buf, 340u64, 56u64)
+        }
+        if Proxy.logo_rgba(0u32, mut logo_buf) == 76160i64 {
+            state.logo_light = sh.upload_image(logo_buf, 340u64, 56u64)
+        }
+        defer sh.close()
+        let scene = ui.Scene.new<Msg>(w, h)
+        let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut scene, 16u64)
+        let done = false
+        defer { if !done { drv.abort(mut scene) } }
+        loop {
+            match move pump {
+                .Done => break
+                .Draw => {
+                    let vp = scene.draft.vp()
+                    if vp.h != state.win_h || vp.w != state.win_w {
+                        state.win_w = vp.w
+                        state.win_h = vp.h
+                        let lmax = std.num.max<f32>(0.0, state.entries.len().to_f32() * 64.0 + 16.0 - list_view_h(vp.h))
+                        state.scroll_y = std.num.clamp<f32>(state.scroll_y, 0.0, lmax)
+                        let ctot = if state.tab == 0u64 { state.sel_res_vis.len() } else { state.sel_req_vis.len() }
+                        let cmax = std.num.max<f32>(0.0, ctot.to_f32() * 20.0 + 20.0 - code_view_h(vp.h, state.sel_error.len() > 0u64))
+                        state.code_y = std.num.clamp<f32>(state.code_y, 0.0, cmax)
+                    }
+                    upload_pending_icons(mut state, mut sh)
+                    draw(state, mut scene.draft)
+                    let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut scene, 16u64)
+                    drv = move next_d
+                    pump = move next_p
+                }
+                .On { msg } => {
+                    let sink = ui.dispatch_prepare(mut scene)
+                    let sink2 = on(mut state, move msg, move sink)
+                    ui.dispatch_commit(mut scene, move sink2)
+                    pump = .Draw
+                }
+            }
+        }
+        done = true
+        Proxy.stop()
+        0u8
+    }
+}

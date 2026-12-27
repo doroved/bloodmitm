@@ -1,0 +1,47 @@
+/// InputGroup: port of `components/ui/input-group.tsx`.
+namespace shadcn
+
+/// `<InputGroup>`: one `h-9 rounded-md border border-input` frame holding addons, an input
+/// and buttons side by side.
+pub fn input_group<Msg>(mut v: ui.View<Msg>, key: str, t: Theme, body: (mut ui.View<Msg>) -> ()) {
+    let st = v.style(input_frame(t, false, false))
+    v.row(key, ui.Box { style: st, h: .Fixed { pt: 36.0 }, align: .Center }) { mut v => body(mut v) }
+}
+
+/// `<InputGroupAddon>` with an icon: `text-muted-foreground`, `pl-3` (or `pr-3` at the end).
+pub fn input_group_icon<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, t: Theme) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fill, align: .Center }) { mut v =>
+        v.decorative()
+        icon(mut v, "icon", symbol, 16.0, t.muted_foreground)
+    }
+}
+
+/// `<InputGroupText>`: an addon of muted text such as `"https://"` or `"12 results"`.
+pub fn input_group_text<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fill, align: .Center }) { mut v =>
+        text(mut v, "text", s, t, 14.0, ui.FACE_REGULAR, t.muted_foreground)
+    }
+}
+
+/// `<InputGroupInput>`: a borderless field that fills the rest of the group.
+pub fn input_group_input<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, placeholder: str, t: Theme, send: (move str) -> Msg) {
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        let empty = value.is_empty() && placeholder != ""
+        let fst = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0), bg: .Some(ui.Color.clear()), color: .Some(if empty { t.muted_foreground } else { t.foreground }), caret_ink: .Some(t.foreground) })
+        v.field("field", if empty { placeholder } else { label }, value, ui.FieldSpec { w: .Fill, h: .Fill, font: .Some(t.font(14.0, ui.FACE_REGULAR)), style: fst }, send)
+    }
+}
+
+/// `<InputGroupButton size="xs">`: a small ghost button inside the group.
+pub fn input_group_button<Msg>(mut v: ui.View<Msg>, key: str, label: str, symbol: str, t: Theme, move msg: Msg) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(6.0, 0.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fill, align: .Center }) { mut v =>
+        button(mut v, "button", label, ButtonProps {
+            variant: .Ghost
+            size: if label == "" { .IconXs } else { .Xs }
+            icon: symbol.clone()
+        }, t, move msg)
+    }
+}

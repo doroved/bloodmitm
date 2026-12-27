@@ -1,0 +1,96 @@
+/// The conversation components: ports of `message.tsx`, `bubble.tsx`, `marker.tsx`,
+/// `attachment.tsx` and `message-scroller.tsx`.
+namespace shadcn
+
+@derive(Copy, Eq, Show)
+pub enum BubbleVariant { Default, Secondary, Muted, Tinted, Outline, Ghost, Destructive }
+
+/// `<Bubble variant align><BubbleContent>`: `rounded-xl px-3 py-2 text-sm leading-relaxed`,
+/// at most 80% of the row, against the end when `end`.
+pub fn bubble<Msg>(mut v: ui.View<Msg>, key: str, s: str, variant: BubbleVariant, end: bool, max_w: f32, t: Theme) {
+    let (bg, fg, border): (ui.Color, ui.Color, ui.Color) = match variant {
+        BubbleVariant.Default => (t.primary, t.primary_foreground, ui.Color.clear())
+        BubbleVariant.Secondary => (t.secondary, t.secondary_foreground, ui.Color.clear())
+        BubbleVariant.Muted => (t.muted, t.foreground, ui.Color.clear())
+        BubbleVariant.Tinted => (if t.dark { over(t.background, t.primary, 0.3) } else { over(t.background, t.primary, 0.12) }, t.foreground, ui.Color.clear())
+        BubbleVariant.Outline => (t.background, t.foreground, t.border)
+        BubbleVariant.Ghost => (ui.Color.clear(), t.foreground, ui.Color.clear())
+        BubbleVariant.Destructive => (t.destructive.scale_alpha(if t.dark { 0.2 } else { 0.1 }), t.destructive, ui.Color.clear())
+    }
+    let ghost = variant is .Ghost
+    v.row(key, ui.Box { justify: if end { .End } else { .Start } }) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(bg)
+            border_w: 1.0
+            border: .Some(border)
+            radius: if ghost { 0.0 } else { t.radius_xl() }
+            corners: .Rounded
+            pad: if ghost { ui.Insets.zero() } else { ui.Insets.xy(12.0, 8.0) }
+        })
+        v.col("content", ui.Box { style: st, w: .Hug, max_w }) { mut v =>
+            let f = ui.Font { line_height: 22.75, ..t.font(14.0, ui.FACE_REGULAR) }
+            let tst = v.style(ui.Style { font: f, color: .Some(fg) })
+            v.text_box("text", s, .Hug, .Hug, tst)
+        }
+    }
+}
+
+/// `<Message align>`: an avatar (`initials`, or none when empty) beside a column holding an
+/// optional `<MessageHeader>`, the `content` bubbles and an optional `<MessageFooter>`.
+pub fn message<Msg>(mut v: ui.View<Msg>, key: str, initials: str, header: str, footer: str, end: bool, t: Theme, content: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { gap: 8.0, align: .End, justify: if end { .End } else { .Start } }) { mut v =>
+        if initials != "" && !end { avatar(mut v, "avatar", initials, 32.0, t) }
+        v.col("content", ui.Box { gap: 10.0, align: if end { .End } else { .Start } }) { mut v =>
+            if header != "" {
+                let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+                v.row("header", ui.Box { style: st, w: .Hug }) { mut v => text(mut v, "text", header, t, 12.0, ui.FACE_MEDIUM, t.muted_foreground) }
+            }
+            content(mut v)
+            if footer != "" {
+                let st = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+                v.row("footer", ui.Box { style: st, w: .Hug }) { mut v => text(mut v, "text", footer, t, 12.0, ui.FACE_MEDIUM, t.muted_foreground) }
+            }
+        }
+        if initials != "" && end { avatar(mut v, "avatar", initials, 32.0, t) }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum MarkerVariant { Default, Separator, Border }
+
+/// `<Marker variant>`: a muted status line (`"Today"`, `"Thinking..."`) with an optional icon,
+/// between two rules when `.Separator`, over a rule when `.Border`.
+pub fn marker<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, s: str, variant: MarkerVariant, t: Theme) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.row("line", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            if variant is .Separator { v.col("l", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v => separator(mut v, "rule", t) } }
+            if symbol != "" { icon(mut v, "icon", symbol, 16.0, t.muted_foreground) }
+            let st = v.style(ui.Style { font: t.font(14.0, ui.FACE_REGULAR), color: .Some(t.muted_foreground) })
+            if variant is .Separator { line(mut v, "text", s, t.font(14.0, ui.FACE_REGULAR), st) } else { v.text_box("text", s, .Fill, .Hug, st) }
+            if variant is .Separator { v.col("r", ui.Box { pad: ui.Insets { left: 4.0, top: 0.0, right: 0.0, bottom: 0.0 } }) { mut v => separator(mut v, "rule", t) } }
+        }
+        if variant is .Border { separator(mut v, "rule", t) }
+    }
+}
+
+/// `<Attachment>`: a `rounded-xl border bg-card` chip with a media tile, title, description
+/// and a remove action (`on_remove`).
+pub fn attachment<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, title: str, description: str, t: Theme, move on_remove: Msg) {
+    let st = v.style(ui.Style { bg: .Some(t.card), border_w: 1.0, border: .Some(t.border), radius: t.radius_xl(), corners: .Rounded, pad: ui.Insets.all(6.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, min_w: 160.0, gap: 8.0, align: .Center }) { mut v =>
+        let media = v.style(ui.Style { bg: .Some(t.muted), radius: t.radius_lg(), corners: .Rounded })
+        v.row("media", ui.Box { style: media, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }) { mut v =>
+            icon(mut v, "icon", symbol, 18.0, t.foreground)
+        }
+        v.col("content", ui.Box { w: .Hug, max_w: 180.0, gap: 2.0 }) { mut v =>
+            text(mut v, "title", title, t, 14.0, ui.FACE_MEDIUM, t.card_foreground)
+            if description != "" { text(mut v, "description", description, t, 12.0, ui.FACE_REGULAR, t.muted_foreground) }
+        }
+        button(mut v, "remove", "Remove ${title}", ButtonProps { variant: .Ghost, size: .IconXs, icon: "xmark" }, t, move on_remove)
+    }
+}
+
+/// `<MessageScroller>`: a scrolling conversation column, `gap-8` between messages.
+pub fn message_scroller<Msg>(mut v: ui.View<Msg>, key: str, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.scroll(key, ui.Box { h: .Fixed { pt: h }, gap: 32.0 }) { mut v => body(mut v) }
+}

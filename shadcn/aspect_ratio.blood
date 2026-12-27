@@ -1,0 +1,8 @@
+/// AspectRatio: port of `components/ui/aspect-ratio.tsx`.
+namespace shadcn
+
+/// A box `width` wide whose height keeps `ratio` (width / height, e.g. 16.0 / 9.0).
+pub fn aspect_ratio<Msg>(mut v: ui.View<Msg>, key: str, ratio: f32, width: f32, body: (mut ui.View<Msg>) -> ()) {
+    let h = if ratio > 0.0 { width / ratio } else { width }
+    v.stack(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: h } }) { mut v => body(mut v) }
+}

@@ -1,0 +1,57 @@
+/// Table: port of `components/ui/table.tsx`.
+namespace shadcn
+
+/// `<Table>`: a header row, `rows` body rows (`border-b hover:bg-muted/50`), an optional
+/// `<TableFooter>` and `<TableCaption>`. `cell(v, r, c)` draws body cell (r, c); row
+/// `footer_row` (when `has_footer`) is drawn as the footer. Columns follow `cols`.
+pub fn table<Msg>(mut v: ui.View<Msg>, key: str, headers: [str], cols: [ui.GridTrack], rows: u64, selected: Option<u64>, has_footer: bool, caption: str, t: Theme, cell: |mut ui.View<Msg>, u64, u64| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        let head = v.style(ui.Style { pad: ui.Insets.xy(0.0, 0.0) })
+        v.grid("header", ui.Box { style: head, h: .Fixed { pt: 40.0 }, align: .Center }, cols) { mut v =>
+            for c in 0..headers.len() {
+                let hst = v.style(ui.Style { pad: ui.Insets.xy(8.0, 0.0) })
+                v.row_ix(c, ui.Box { style: hst, h: .Fill, align: .Center }) { mut v =>
+                    text(mut v, "text", headers[c], t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                }
+            }
+        }
+        separator(mut v, "head_rule", t)
+        let body_rows = if has_footer && rows > 0 { rows - 1 } else { rows }
+        for r in 0..body_rows {
+            let sel = selected is .Some(s) && s == r
+            let st = v.style(ui.Style { bg: .Some(if sel { t.muted } else { ui.Color.clear() }), hover_bg: .Some(t.muted.scale_alpha(0.5)) })
+            v.col_ix(r, ui.Box {}) { mut v =>
+                v.grid("row", ui.Box { style: st, align: .Center }, cols) { mut v =>
+                    for c in 0..cols.len() {
+                        let cst = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+                        v.row_ix(c, ui.Box { style: cst, align: .Center }) { mut v => cell(mut v, r, c) }
+                    }
+                }
+                if r + 1 < body_rows || has_footer { separator(mut v, "rule", t) }
+            }
+        }
+        if has_footer && rows > 0 {
+            let fst = v.style(ui.Style { bg: .Some(t.muted.scale_alpha(0.5)) })
+            v.grid("footer", ui.Box { style: fst, align: .Center }, cols) { mut v =>
+                for c in 0..cols.len() {
+                    let cst = v.style(ui.Style { pad: ui.Insets.all(8.0) })
+                    v.row_ix(c, ui.Box { style: cst, align: .Center }) { mut v => cell(mut v, rows - 1, c) }
+                }
+            }
+        }
+        if caption != "" {
+            let cap = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 16.0, right: 0.0, bottom: 0.0 } })
+            v.row("caption", ui.Box { style: cap }) { mut v =>
+                let cst = v.style(ui.Style { font: ui.Font.aligned(14.0, t.face(ui.FACE_REGULAR), .Center), color: .Some(t.muted_foreground) })
+                v.text_box("text", caption, .Fill, .Hug, cst)
+            }
+        }
+    }
+}
+
+/// A body cell of plain text on one line (`whitespace-nowrap`); `right` aligns it to the end (`text-right`), `bold` is `font-medium`.
+pub fn table_text<Msg>(mut v: ui.View<Msg>, key: str, s: str, right: bool, bold: bool, t: Theme) {
+    v.row(key, ui.Box { justify: if right { .End } else { .Start } }) { mut v =>
+        text(mut v, "text", s, t, 14.0, if bold { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, t.foreground)
+    }
+}

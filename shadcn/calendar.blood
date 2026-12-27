@@ -1,0 +1,108 @@
+/// Calendar: port of `components/ui/calendar.tsx` (react-day-picker), with single and range modes.
+namespace shadcn
+
+/// A calendar date.
+@derive(Copy, Eq, Show)
+pub struct Date { pub year: u32, pub month: u32, pub day: u32 }
+
+priv const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+priv const WEEKDAYS: [str; 7] = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]
+
+/// Whether `y` is a leap year.
+pub fn leap(y: u32) -> bool { (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 }
+
+/// Days in month `m` (1-12) of year `y`.
+pub fn days_in(y: u32, m: u32) -> u32 {
+    match m { 2 => if leap(y) { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }
+}
+
+/// Day of the week of `d`, 0 = Sunday (Sakamoto's method).
+pub fn weekday(d: Date) -> u32 {
+    let tbl: [u32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4]
+    let y = if d.month < 3 { d.year - 1 } else { d.year }
+    (y + y / 4 - y / 100 + y / 400 + tbl[(d.month - 1).to_u64()] + d.day) % 7
+}
+
+/// `d` as one comparable number.
+pub fn Date.ord(d: Date) -> u32 { d.year * 512 + d.month * 32 + d.day }
+
+/// The first day of the month `delta` months away from `d`'s month.
+pub fn Date.add_months(d: Date, delta: i64) -> Date {
+    let total = d.year.to_i64() * 12 + (d.month.to_i64() - 1) + delta
+    let y = total / 12
+    let m = total % 12
+    Date { year: y.to_u32(), month: (m + 1).to_u32(), day: 1 }
+}
+
+/// The selection a [[calendar]] shows: one day, or a range `from`..=`to`.
+@derive(Copy)
+pub struct DaySelection {
+    pub from: Option<Date> = .None
+    pub to: Option<Date> = .None
+}
+
+/// `<Calendar>`: the month containing `month`, with Previous/Next buttons (`nav(-1)`/`nav(1)`).
+/// Days in the selection are `bg-primary` (range middles `bg-accent`), `today` is `bg-accent`.
+/// `pick(date)` is sent for a click.
+pub fn calendar<Msg>(mut v: ui.View<Msg>, key: str, month: Date, sel: DaySelection, today: Date, t: Theme, nav: i64 -> Msg, pick: Date -> Msg) {
+    // `size-8`, a little smaller where a phone is too narrow for seven of them in a card.
+    let cell: f32 = if below(v, 360.0) { 28.0 } else { 32.0 }
+    let st = v.style(ui.Style { bg: .Some(t.background), border_w: 1.0, border: .Some(t.border), radius: t.radius_md(), corners: .Rounded, pad: ui.Insets.all(12.0) })
+    v.col(key, ui.Box { style: st, w: .Hug, gap: 16.0 }) { mut v =>
+        v.row("caption", ui.Box { w: .Fixed { pt: cell * 7.0 }, h: .Fixed { pt: cell }, align: .Center }) { mut v =>
+            button(mut v, "prev", "Previous month", ButtonProps { variant: .Ghost, size: .IconSm, icon: "chevron.left" }, t, nav(-1))
+            let cap = v.style(ui.Style { font: ui.Font.aligned(14.0, t.face(ui.FACE_MEDIUM), .Center), color: .Some(t.foreground) })
+            v.text_box("label", "${MONTHS[(month.month - 1).to_u64()]} ${month.year}", .Fill, .Hug, cap)
+            button(mut v, "next", "Next month", ButtonProps { variant: .Ghost, size: .IconSm, icon: "chevron.right" }, t, nav(1))
+        }
+        let cols = [ui.GridTrack.Fixed { pt: cell }, ui.GridTrack.Fixed { pt: cell }, ui.GridTrack.Fixed { pt: cell }, ui.GridTrack.Fixed { pt: cell }, ui.GridTrack.Fixed { pt: cell }, ui.GridTrack.Fixed { pt: cell }, ui.GridTrack.Fixed { pt: cell }]
+        v.grid("weekdays", ui.Box { w: .Hug }, cols) { mut v =>
+            for i in 0..7u64 {
+                let wst = v.style(ui.Style { font: ui.Font.aligned(12.8, t.face(ui.FACE_REGULAR), .Center), color: .Some(t.muted_foreground) })
+                v.text_box(WEEKDAYS[i], WEEKDAYS[i], .Fill, .Hug, wst)
+            }
+        }
+        let first = Date { year: month.year, month: month.month, day: 1 }
+        let lead = weekday(first).to_u64()
+        let n = days_in(month.year, month.month).to_u64()
+        let prev = first.add_months(-1)
+        let prev_n = days_in(prev.year, prev.month).to_u64()
+        let next = first.add_months(1)
+        let weeks = (lead + n + 6) / 7
+        v.grid("days", ui.Box { w: .Hug, gap: 2.0 }, cols) { mut v =>
+            for k in 0..(weeks * 7) {
+                let (d, outside) = if k < lead {
+                    (Date { year: prev.year, month: prev.month, day: (prev_n - lead + k + 1).to_u32() }, true)
+                } else if k - lead < n {
+                    (Date { year: month.year, month: month.month, day: (k - lead + 1).to_u32() }, false)
+                } else {
+                    (Date { year: next.year, month: next.month, day: (k - lead - n + 1).to_u32() }, true)
+                }
+                day_button(mut v, k, d, outside, sel, today, cell, t, pick(d))
+            }
+        }
+    }
+}
+
+priv fn day_button<Msg>(mut v: ui.View<Msg>, k: u64, d: Date, outside: bool, sel: DaySelection, today: Date, cell: f32, t: Theme, move msg: Msg) {
+    let is_from = sel.from is .Some(f) && f == d
+    let is_to = sel.to is .Some(e) && e == d
+    let in_mid = sel.from is .Some(f) && sel.to is .Some(e) && d.ord() > f.ord() && d.ord() < e.ord()
+    let ends = is_from || is_to
+    let is_today = d == today
+    let r = t.radius_md()
+    let st = v.style(ui.Style {
+        bg: .Some(if ends { t.primary } else if in_mid || is_today { t.accent } else { ui.Color.clear() })
+        hover_bg: .Some(if ends { t.primary } else { t.accent })
+        radius: if in_mid { 0.0 } else { r }
+        corners: .Rounded
+        opacity: if outside && !ends { 0.5 } else { 1.0 }
+    })
+    let fg = if ends { t.primary_foreground } else if outside { t.muted_foreground } else if in_mid || is_today { t.accent_foreground } else { t.foreground }
+    v.row_ix(k, ui.Box { style: st, w: .Fixed { pt: cell }, h: .Fixed { pt: cell }, align: .Center, justify: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if ends { ui.SELECTED } else { 0u8 }, "")
+        let s = std.text.show(d.day)
+        text(mut v, "n", s, t, 14.0, ui.FACE_REGULAR, fg)
+    }
+}

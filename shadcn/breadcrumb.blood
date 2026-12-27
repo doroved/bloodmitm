@@ -1,0 +1,79 @@
+/// Breadcrumb and Pagination: ports of `breadcrumb.tsx` and `pagination.tsx`.
+namespace shadcn
+
+/// `<Breadcrumb>`: links separated by chevrons; the last entry is the current page.
+/// An entry of `"..."` draws `<BreadcrumbEllipsis>`. `pick(i)` follows link `i`.
+pub fn breadcrumb<Msg>(mut v: ui.View<Msg>, key: str, items: [str], t: Theme, pick: u64 -> Msg) {
+    // `gap-1.5 sm:gap-2.5`
+    let gap: f32 = if below(v, SM) { 6.0 } else { 10.0 }
+    v.row(key, ui.Box { w: .Hug, gap, align: .Center }) { mut v =>
+        for i in 0..items.len() {
+            let last = i + 1 == items.len()
+            v.row_ix(i, ui.Box { w: .Hug, gap, align: .Center }) { mut v =>
+                if items[i] == "..." {
+                    v.row("ellipsis", ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }) { mut v =>
+                        v.on_click(pick(i))
+                        v.describe(0u8, "More")
+                        icon(mut v, "icon", "ellipsis", 16.0, t.muted_foreground)
+                    }
+                } else if last {
+                    v.describe(ui.SELECTED, items[i])
+                    text(mut v, "page", items[i], t, 14.0, ui.FACE_REGULAR, t.foreground)
+                } else {
+                    let st = v.style(ui.Style { font: t.font(14.0, ui.FACE_REGULAR), color: .Some(t.muted_foreground), hover_color: .Some(t.foreground) })
+                    v.row("link", ui.Box { w: .Hug }) { mut v =>
+                        v.on_click(pick(i))
+                        line(mut v, "text", items[i], t.font(14.0, ui.FACE_REGULAR), st)
+                    }
+                }
+                if !last { icon(mut v, "sep", "chevron.right", 14.0, t.muted_foreground) }
+            }
+        }
+    }
+}
+
+/// `<Pagination>`: Previous, page links around `page` (1-based) with ellipses, and Next.
+/// `go(p)` asks for page `p`. Below `sm` the Previous/Next labels hide (`hidden sm:block`) and
+/// only the current page keeps its link between the ellipses, so the row fits a phone.
+pub fn pagination<Msg>(mut v: ui.View<Msg>, key: str, page: u64, pages: u64, t: Theme, go: u64 -> Msg) {
+    let small = below(v, SM)
+    v.row(key, ui.Box { gap: 4.0, align: .Center, justify: .Center }) { mut v =>
+        button(mut v, "prev", "Previous", ButtonProps { variant: .Ghost, size: if small { .Icon } else { .Default }, icon: "chevron.left", disabled: page <= 1 }, t, go(if page > 1 { page - 1 } else { 1 }))
+        let lo = if small { page } else if page > 2 { page - 1 } else { 1 }
+        let hi = if small { page } else { std.num.min(lo + 2, pages) }
+        if lo > 1 {
+            page_link(mut v, 1, false, t, go(1))
+            if lo > 2 { pagination_ellipsis(mut v, "e1", t) }
+        }
+        for p in lo..(hi + 1) {
+            page_link(mut v, p, p == page, t, go(p))
+        }
+        if hi < pages {
+            if hi + 1 < pages { pagination_ellipsis(mut v, "e2", t) }
+            page_link(mut v, pages, false, t, go(pages))
+        }
+        button(mut v, "next", "Next", ButtonProps { variant: .Ghost, size: if small { .Icon } else { .Default }, icon: if small { "chevron.right" } else { "" }, icon_end: if small { "" } else { "chevron.right" }, disabled: page >= pages }, t, go(if page < pages { page + 1 } else { pages }))
+    }
+}
+
+/// `<PaginationLink isActive>`: a `size-9` page number.
+priv fn page_link<Msg>(mut v: ui.View<Msg>, p: u64, on: bool, t: Theme, move msg: Msg) {
+    v.row_ix(p, ui.Box { w: .Hug }) { mut v =>
+        let variant: ButtonVariant = if on { .Outline } else { .Ghost }
+        let st = v.style(button_style(t, ButtonProps { variant }, button_paint(t, variant), 0.0))
+        v.row("link", ui.Box { style: st, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.on_click(move msg)
+            v.describe(if on { ui.SELECTED } else { 0u8 }, "")
+            let s = std.text.show(p)
+            text(mut v, "n", s, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+        }
+    }
+}
+
+/// `<PaginationEllipsis>`: a `size-9` ellipsis.
+pub fn pagination_ellipsis<Msg>(mut v: ui.View<Msg>, key: str, t: Theme) {
+    v.row(key, ui.Box { w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        icon(mut v, "icon", "ellipsis", 16.0, t.foreground)
+    }
+}

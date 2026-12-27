@@ -1,0 +1,19 @@
+/// Progress: port of `components/ui/progress.tsx`.
+namespace shadcn
+
+/// `<Progress value>`: `value` from 0 to 100, in an `h-2 rounded-full bg-primary/20` track.
+pub fn progress<Msg>(mut v: ui.View<Msg>, key: str, value: f32, t: Theme) {
+    let pct = std.num.clamp(value, 0.0, 100.0)
+    let track = v.style(ui.Style {
+        bg: .Some(t.primary.scale_alpha(0.2))
+        corners: .Capsule
+        clip_children: true
+    })
+    let fill = v.style(ui.Style { bg: .Some(t.primary), animate: true })
+    let cols = [ui.GridTrack.Fr { n: pct + 0.0001 }, ui.GridTrack.Fr { n: 100.0 - pct + 0.0001 }]
+    v.grid(key, ui.Box { style: track, h: .Fixed { pt: 8.0 } }, cols) { mut v =>
+        v.describe_u64(0u8, pct.to_u64())
+        v.rect("indicator", ui.Box { style: fill, w: .Fill, h: .Fixed { pt: 8.0 } })
+        v.spacer("rest", .Fill, .Fixed { pt: 8.0 })
+    }
+}

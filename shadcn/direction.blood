@@ -1,0 +1,8 @@
+/// Direction: port of `components/ui/direction.tsx` (`<DirectionProvider dir>`).
+namespace shadcn
+
+/// Lays `body` out right-to-left when `rtl` (Arabic, Hebrew...), left-to-right otherwise.
+pub fn direction<Msg>(mut v: ui.View<Msg>, key: str, rtl: bool, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { direction: if rtl { .RightToLeft } else { .LeftToRight } })
+    v.col(key, ui.Box { style: st }) { mut v => body(mut v) }
+}

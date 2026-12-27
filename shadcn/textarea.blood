@@ -1,0 +1,33 @@
+/// Textarea: port of `components/ui/textarea.tsx` over `ui`'s multi-line editor.
+namespace shadcn
+
+/// A multi-line document and the pane that edits it. Keep one in your state.
+pub struct TextareaState {
+    pub doc: ui.SharedDocument
+    pub owner: ui.authority.Owner
+}
+
+/// A textarea state holding `initial`, keyed by `id` (use a stable key such as `"bio"`).
+pub fn TextareaState.new(id: str, move initial: str) -> Option<TextareaState> {
+    let .Some(doc) = ui.SharedDocument.new(ui.key(id), move initial, ui.doc.HistoryLimit {}, 2) else { return .None }
+    let owner = doc.owner
+    .Some(TextareaState { doc: move doc, owner })
+}
+
+/// `<Textarea>`: `min-h-16 rounded-md border border-input px-3 py-2 text-sm`, `h` points tall.
+pub fn textarea<Msg>(mut v: ui.View<Msg>, key: str, label: str, s: TextareaState, h: f32, t: Theme) {
+    v.stack(key, ui.Box { h: .Fixed { pt: std.num.max(h, 64.0) } }) { mut v =>
+        let ed_id = v.scope_id().child("editor")
+        let frame = v.style(ui.Style { focus_for: ed_id, ..input_frame(t, false, false) })
+        v.rect("frame", ui.Box { style: frame, w: .Fill, h: .Fill })
+        v.decorative()
+        let st = v.style(ui.Style {
+            pad: ui.Insets.xy(12.0, 8.0)
+            bg: .Some(ui.Color.clear())
+            color: .Some(t.foreground)
+            caret_ink: .Some(t.foreground)
+            font: t.font(14.0, ui.FACE_REGULAR)
+        })
+        v.editor_in_styled("editor", label, .Fill, .Fill, st, s.doc, s.owner)
+    }
+}

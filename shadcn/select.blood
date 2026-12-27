@@ -1,0 +1,61 @@
+/// Select and NativeSelect: ports of `components/ui/select.tsx` and `native-select.tsx`.
+namespace shadcn
+
+/// Props for [[select]].
+@derive(Copy)
+pub struct SelectProps {
+    /// Trigger width (`w-[180px]` is 180).
+    pub width: f32 = 180.0
+    pub size_sm: bool = false
+    pub disabled: bool = false
+    pub invalid: bool = false
+}
+
+/// The `<SelectTrigger>` look: value (or muted placeholder) and a faded chevron.
+pub fn select_trigger<Msg>(mut v: ui.View<Msg>, key: str, shown: str, placeholder: bool, width: f32, h: f32, open: bool, invalid: bool, t: Theme, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        hover_bg: .Some(if t.dark { t.input.scale_alpha(0.5) } else { ui.Color.clear() })
+        focus_for: id
+        pad: ui.Insets.xy(12.0, 0.0)
+        ..input_frame(t, invalid, false)
+    })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: h }, gap: 8.0, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, shown)
+        let lst = v.style(ui.Style { font: t.font(14.0, ui.FACE_REGULAR), color: .Some(if placeholder { t.muted_foreground } else { t.foreground }) })
+        v.text_box("value", shown, .Fill, .Hug, lst)
+        icon(mut v, "chevron", "chevron.down", 16.0, t.muted_foreground.scale_alpha(0.5))
+    }
+}
+
+/// `<Select>`: a trigger showing `options[selected]` and, when `open`, a popover listing
+/// `options` with a check by the selected one. `on_toggle` opens and closes it; `pick(i)`
+/// chooses option `i`.
+pub fn select<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, placeholder: str, options: [str], selected: Option<u64>, open: bool, props: SelectProps, t: Theme, on_toggle: Msg, pick: u64 -> Msg) {
+    let f = Float { side: .Bottom, align: .Start, offset: 4.0, width: std.num.max(props.width, 128.0) }
+    floating(mut v, key, open, f, on_toggle, { mut v =>
+        let h: f32 = if props.size_sm { 32.0 } else { 36.0 }
+        if selected is .Some(ix) && ix < options.len() {
+            select_trigger(mut v, "trigger", options[ix], false, props.width, h, open, props.invalid, t, on_toggle.clone())
+        } else {
+            select_trigger(mut v, "trigger", placeholder, true, props.width, h, open, props.invalid, t, on_toggle.clone())
+        }
+    }, { mut v =>
+        menu_panel(mut v, "content", 300.0, t) { mut v =>
+            for i in 0..options.len() {
+                let sel = selected is .Some(ix) && ix == i
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    menu_item(mut v, "item", options[i], ItemProps { selected: sel }, t, pick(i))
+                }
+            }
+        }
+    })
+}
+
+/// `<NativeSelect>`: the `h-9 rounded-md border pr-9` box with a chevron. On the desktop
+/// there is no OS popup to borrow, so it opens the same list as [[select]].
+pub fn native_select<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, options: [str], selected: u64, open: bool, width: f32, t: Theme, on_toggle: Msg, pick: u64 -> Msg) {
+    let sel: Option<u64> = if selected < options.len() { .Some(selected) } else { .None }
+    select(mut v, key, "", options, sel, open, SelectProps { width }, t, on_toggle, pick)
+}

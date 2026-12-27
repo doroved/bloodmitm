@@ -1,0 +1,36 @@
+/// RadioGroup: port of `components/ui/radio-group.tsx`.
+namespace shadcn
+
+/// One `<RadioGroupItem>` with its label.
+pub fn radio_item<Msg>(mut v: ui.View<Msg>, key: str, label: str, selected: bool, t: Theme, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    v.row(key, ui.Box { w: .Hug, gap: 12.0, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, label)
+        let circle = v.style(ui.Style {
+            bg: .Some(if t.dark { t.input.scale_alpha(0.3) } else { ui.Color.clear() })
+            border_w: 1.0
+            border: .Some(t.input)
+            corners: .Circle
+            focus_for: id
+            shadow_blur: 2.0
+            shadow_dy: 1.0
+            shadow_alpha: if t.dark { 0.0 } else { 0.05 }
+        })
+        v.row("circle", ui.Box { style: circle, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let dot = v.style(ui.Style { bg: .Some(t.primary), corners: .Circle, opacity: if selected { 1.0 } else { 0.0 }, animate: true })
+            v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+        }
+        text(mut v, "label", label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+    }
+}
+
+/// `<RadioGroup>`: one item per label, `gap-3`. `pick(i)` is sent when item `i` is chosen.
+pub fn radio_group<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], selected: u64, t: Theme, pick: u64 -> Msg) {
+    v.col(key, ui.Box { w: .Hug, gap: 12.0 }) { mut v =>
+        for i in 0..labels.len() {
+            v.col_ix(i, ui.Box { w: .Hug }) { mut v => radio_item(mut v, "item", labels[i], i == selected, t, pick(i)) }
+        }
+    }
+}

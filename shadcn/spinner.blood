@@ -1,0 +1,12 @@
+/// Spinner: port of `components/ui/spinner.tsx` (`Loader2Icon size-4 animate-spin`).
+namespace shadcn
+
+/// A 16pt spinning indicator in the foreground color. The spin runs on the GPU.
+pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, t: Theme) {
+    ui.kit.spinner(mut v, key, 16.0, t.foreground)
+}
+
+/// A spinner of `size` points in `color`.
+pub fn spinner_sized<Msg>(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    ui.kit.spinner(mut v, key, size, color)
+}

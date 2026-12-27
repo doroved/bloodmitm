@@ -1,0 +1,62 @@
+/// Item: port of `components/ui/item.tsx`.
+namespace shadcn
+
+@derive(Copy, Eq, Show)
+pub enum ItemVariant { Default, Outline, Muted }
+
+@derive(Copy, Eq, Show)
+pub enum ItemSize { Default, Sm }
+
+/// `<Item variant size>`: a row with media, content and actions. Fill it with [[item_media]],
+/// [[item_content]] and [[item_actions]].
+pub fn item<Msg>(mut v: ui.View<Msg>, key: str, variant: ItemVariant, size: ItemSize, t: Theme, body: (mut ui.View<Msg>) -> ()) {
+    let st = v.style(item_style(variant, size, t))
+    v.row(key, ui.Box { style: st, gap: if size is .Sm { 10.0 } else { 16.0 }, align: .Center }) { mut v => body(mut v) }
+}
+
+/// A clickable item (`<Item asChild><a>`): hover tint, sends `msg`.
+pub fn item_link<Msg>(mut v: ui.View<Msg>, key: str, variant: ItemVariant, size: ItemSize, t: Theme, move msg: Msg, body: (mut ui.View<Msg>) -> ()) {
+    let base = item_style(variant, size, t)
+    let st = v.style(ui.Style { hover_bg: .Some(t.accent.scale_alpha(0.5)), ..base })
+    v.row(key, ui.Box { style: st, gap: if size is .Sm { 10.0 } else { 16.0 }, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        body(mut v)
+    }
+}
+
+priv fn item_style(variant: ItemVariant, size: ItemSize, t: Theme) -> ui.Style {
+    ui.Style {
+        bg: .Some(if variant is .Muted { t.muted.scale_alpha(0.5) } else { ui.Color.clear() })
+        border_w: 1.0
+        border: .Some(if variant is .Outline { t.border } else { ui.Color.clear() })
+        radius: t.radius_md()
+        corners: .Rounded
+        pad: if size is .Sm { ui.Insets.xy(16.0, 12.0) } else { ui.Insets.all(16.0) }
+    }
+}
+
+/// `<ItemMedia variant="icon">`: a `size-8 rounded-sm border bg-muted` icon tile.
+pub fn item_media<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, t: Theme) {
+    let st = v.style(ui.Style { bg: .Some(t.muted), border_w: 1.0, border: .Some(t.border), radius: t.radius_sm(), corners: .Rounded })
+    v.row(key, ui.Box { style: st, w: .Fixed { pt: 32.0 }, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center }) { mut v =>
+        icon(mut v, "icon", symbol, 16.0, t.foreground)
+    }
+}
+
+/// `<ItemContent>` with `<ItemTitle>` and `<ItemDescription>`.
+pub fn item_content<Msg>(mut v: ui.View<Msg>, key: str, title: str, description: str, t: Theme) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        if title != "" { text(mut v, "title", title, t, 14.0, ui.FACE_MEDIUM, t.foreground) }
+        if description != "" { para(mut v, "description", description, t, 14.0, ui.FACE_REGULAR, t.muted_foreground) }
+    }
+}
+
+/// `<ItemActions>`: `flex items-center gap-2`.
+pub fn item_actions<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v => body(mut v) }
+}
+
+/// `<ItemGroup>` with `<ItemSeparator>`s between the items `body` draws.
+pub fn item_group<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box {}) { mut v => body(mut v) }
+}

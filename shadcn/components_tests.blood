@@ -1,0 +1,253 @@
+namespace shadcn
+
+// Headless behaviour tests: a Scene with no window, the outline text system, and synthetic input.
+
+enum TMsg { Pressed, Toggle, Pick(u64), Close, Open, Tab(u64), Ok }
+
+struct TState {
+    presses: u64 = 0
+    on: bool = false
+    picked: Option<u64> = .None
+    open: bool = false
+    closes: u64 = 0
+    tab: u64 = 0
+    oks: u64 = 0
+}
+
+fn ton(mut s: TState, move msg: TMsg, move cmds: ui.Cmds<TMsg>) -> ui.Cmds<TMsg> {
+    match move msg {
+        .Pressed => s.presses += 1
+        .Toggle => s.on = !s.on
+        .Pick(i) => { s.picked = .Some(i); s.open = false }
+        .Close => { s.open = false; s.closes += 1 }
+        .Open => s.open = !s.open
+        .Tab(i) => s.tab = i
+        .Ok => s.oks += 1
+    }
+    move cmds
+}
+
+fn center(w: ui.Scene<TMsg>, id: ui.Id) -> (f32, f32) {
+    let r = w.rect_of(id) ?? ui.Rect { x: -100.0, y: -100.0, w: 0.0, h: 0.0 }
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+const FRUITS3: [str; 3] = ["Apple", "Banana", "Cherry"]
+const TAB_LABELS: [str; 3] = ["Account", "Password", "Billing"]
+
+fn d_controls(s: TState, mut v: ui.View<TMsg>) {
+    let t = NEUTRAL_LIGHT
+    v.col("root", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        button(mut v, "go", "Go", ButtonProps {}, t, .Pressed)
+        button(mut v, "off", "Off", ButtonProps { disabled: true }, t, .Pressed)
+        switch(mut v, "sw", "Airplane Mode", s.on, t, .Toggle)
+        tabs_list(mut v, "tabs", TAB_LABELS, s.tab, .Default, t, { i => .Tab(i) })
+    }
+}
+
+test "button sends its message, a disabled button does not" {
+    let s = TState {}
+    let w = ui.Scene.open<TMsg>(256, 480.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_controls)
+    let (x, y) = center(w, ui.key("root").child("go"))
+    w.input_with(mut s, .Down { x, y }, d_controls, ton)
+    w.input_with(mut s, .Up { x, y }, d_controls, ton)
+    assert s.presses == 1
+    let (x2, y2) = center(w, ui.key("root").child("off"))
+    w.input_with(mut s, .Down { x: x2, y: y2 }, d_controls, ton)
+    w.input_with(mut s, .Up { x: x2, y: y2 }, d_controls, ton)
+    assert s.presses == 1
+}
+
+test "switch toggles on click" {
+    let s = TState {}
+    let w = ui.Scene.open<TMsg>(256, 480.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_controls)
+    let (x, y) = center(w, ui.key("root").child("sw"))
+    w.input_with(mut s, .Down { x, y }, d_controls, ton)
+    w.input_with(mut s, .Up { x, y }, d_controls, ton)
+    assert s.on
+    w.input_with(mut s, .Down { x, y }, d_controls, ton)
+    w.input_with(mut s, .Up { x, y }, d_controls, ton)
+    assert !s.on
+}
+
+test "tabs select the clicked trigger" {
+    let s = TState {}
+    let w = ui.Scene.open<TMsg>(256, 480.0, 320.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_controls)
+    let (x, y) = center(w, ui.key("root").child("tabs").index(2).child("trigger"))
+    w.input_with(mut s, .Down { x, y }, d_controls, ton)
+    w.input_with(mut s, .Up { x, y }, d_controls, ton)
+    assert s.tab == 2
+}
+
+fn d_select(s: TState, mut v: ui.View<TMsg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.all(20.0) })
+    v.col("root", ui.Box { style: pad, h: .Fill }) { mut v =>
+        select(mut v, "fruit", "Pick a fruit", FRUITS3, s.picked, s.open, SelectProps {}, NEUTRAL_LIGHT, TMsg.Open, { i => .Pick(i) })
+    }
+}
+
+test "select opens, picks an option and closes; Escape closes too" {
+    let s = TState {}
+    let w = ui.Scene.open<TMsg>(256, 480.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_select)
+    let (x, y) = center(w, ui.key("root").child("fruit").child("trigger"))
+    w.input_with(mut s, .Down { x, y }, d_select, ton)
+    w.input_with(mut s, .Up { x, y }, d_select, ton)
+    assert s.open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_select)
+    let item = ui.key("root").child("fruit").child("layer").child("anchor").child("pin").child("float").child("content").child("scroll").index(1).child("item")
+    let (ix, iy) = center(w, item)
+    w.input_with(mut s, .Down { x: ix, y: iy }, d_select, ton)
+    w.input_with(mut s, .Up { x: ix, y: iy }, d_select, ton)
+    assert s.picked == .Some(1) && !s.open
+    // let the panel's exit fade finish (about 200 ms at 60 fps), then reopen and press Escape
+    for _ in 0..30u64 {
+        let _ = w.step_motion(16000000u64)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_select)
+    }
+    // the trigger now shows the picked label, so its box moved: aim again
+    let (x2, y2) = center(w, ui.key("root").child("fruit").child("trigger"))
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_select)
+    w.input_with(mut s, .Move { x: x2, y: y2 }, d_select, ton)
+    w.input_with(mut s, .Down { x: x2, y: y2 }, d_select, ton)
+    w.input_with(mut s, .Up { x: x2, y: y2 }, d_select, ton)
+    assert s.open
+    for _ in 0..30u64 {
+        let _ = w.step_motion(16000000u64)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_select)
+    }
+    w.input_with(mut s, .Key { key: .Escape }, d_select, ton)
+    assert !s.open
+}
+
+fn d_dialog(s: TState, mut v: ui.View<TMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        dialog(mut v, "dlg", s.open, 300.0, NEUTRAL_LIGHT, TMsg.Close) { mut v =>
+            button(mut v, "ok", "OK", ButtonProps {}, NEUTRAL_LIGHT, .Ok)
+        }
+    }
+}
+
+fn d_alert(s: TState, mut v: ui.View<TMsg>) {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        alert_dialog(mut v, "dlg", s.open, NEUTRAL_LIGHT, TMsg.Close) { mut v =>
+            button(mut v, "ok", "OK", ButtonProps {}, NEUTRAL_LIGHT, .Ok)
+        }
+    }
+}
+
+test "dialog: content clicks stay inside, the scrim and Escape close it" {
+    let s = TState { open: true }
+    let w = ui.Scene.open<TMsg>(256, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_dialog)
+    let ok = ui.key("root").child("dlg").child("center").child("content").child("body").child("ok")
+    let (x, y) = center(w, ok)
+    w.input_with(mut s, .Down { x, y }, d_dialog, ton)
+    w.input_with(mut s, .Up { x, y }, d_dialog, ton)
+    assert s.oks == 1 && s.closes == 0
+    w.input_with(mut s, .Down { x: 5.0, y: 5.0 }, d_dialog, ton)
+    w.input_with(mut s, .Up { x: 5.0, y: 5.0 }, d_dialog, ton)
+    assert s.closes == 1 && !s.open
+    for _ in 0..30u64 {
+        let _ = w.step_motion(16000000u64)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_dialog)
+    }
+    s.open = true
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_dialog)
+    w.input_with(mut s, .Key { key: .Escape }, d_dialog, ton)
+    assert s.closes == 2
+}
+
+test "alert dialog ignores scrim clicks" {
+    let s = TState { open: true }
+    let w = ui.Scene.open<TMsg>(256, 640.0, 480.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, d_alert)
+    w.input_with(mut s, .Down { x: 5.0, y: 5.0 }, d_alert, ton)
+    w.input_with(mut s, .Up { x: 5.0, y: 5.0 }, d_alert, ton)
+    assert s.closes == 0 && s.open
+}
+
+const PALETTE: [CommandItem; 4] = [
+    CommandItem { group: "Suggestions", label: "Calendar" }
+    CommandItem { group: "Suggestions", label: "Calculator" }
+    CommandItem { group: "Settings", label: "Profile" }
+    CommandItem { group: "Settings", label: "Settings" }
+]
+
+test "command filter is case-insensitive substring" {
+    assert matches("Calendar", "CAL")
+    assert matches("Settings", "ting")
+    assert !matches("Profile", "cal")
+    assert command_count("cal", PALETTE) == 2
+    assert command_count("", PALETTE) == 4
+    assert command_nth("set", PALETTE, 0) == .Some(3)
+    assert command_nth("cal", PALETTE, 1) == .Some(1)
+    assert command_nth("cal", PALETTE, 2) == .None
+}
+
+test "calendar math" {
+    assert weekday(Date { year: 2026, month: 12, day: 25 }) == 5
+    assert weekday(Date { year: 2000, month: 1, day: 1 }) == 6
+    assert days_in(2024, 2) == 29 && days_in(2026, 2) == 28 && days_in(2100, 2) == 28 && days_in(2000, 2) == 29
+    assert days_in(2026, 4) == 30 && days_in(2026, 12) == 31
+    assert Date { year: 2026, month: 12, day: 1 }.add_months(1) == Date { year: 2027, month: 1, day: 1 }
+    assert Date { year: 2026, month: 1, day: 9 }.add_months(-1) == Date { year: 2025, month: 12, day: 1 }
+    assert Date { year: 2026, month: 3, day: 1 }.ord() > Date { year: 2026, month: 2, day: 28 }.ord()
+}
+
+test "slider snaps to its step and clamps" {
+    let p = SliderProps { min: 0.0, max: 100.0, step: 5.0 }
+    assert p.snap(43.0) == 45.0
+    assert p.snap(-10.0) == 0.0
+    assert p.snap(250.0) == 100.0
+    assert p.ratio(25.0) == 0.25
+}
+
+test "resizable drag clamps and cancel restores" {
+    let s = ResizableState.new(200.0, 120.0, 360.0)
+    let r = ui.Rect { x: 0.0, y: 0.0, w: 12.0, h: 16.0 }
+    s.drag(ui.DragEvent { kind: .Start, x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx: 0.0, dy: 0.0, rect: r }, false)
+    s.drag(ui.DragEvent { kind: .Move, x: 500.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx: 500.0, dy: 0.0, rect: r }, false)
+    assert s.size == 360.0
+    s.drag(ui.DragEvent { kind: .Move, x: -500.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx: -500.0, dy: 0.0, rect: r }, false)
+    assert s.size == 120.0
+    s.drag(ui.DragEvent { kind: .Cancel, x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, dx: 0.0, dy: 0.0, rect: r }, false)
+    assert s.size == 200.0
+}
+
+fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+fn contrast(a: ui.Color, b: ui.Color) -> f32 {
+    let la = luminance(a)
+    let lb = luminance(b)
+    (std.num.max(la, lb) + 0.05) / (std.num.min(la, lb) + 0.05)
+}
+
+test "every base theme keeps readable text contrast, light and dark" {
+    for i in 0..8u64 {
+        let base: Base = match i { 0 => .Neutral, 1 => .Stone, 2 => .Zinc, 3 => .Mauve, 4 => .Olive, 5 => .Mist, 6 => .Taupe, _ => .Blood }
+        for d in 0..2u64 {
+            let t = theme(base, d == 1)
+            assert contrast(t.foreground, t.background) >= 7.0
+            assert contrast(t.card_foreground, t.card) >= 7.0
+            assert contrast(t.primary_foreground, t.primary) >= 4.5
+            // shadcn's own muted text sits just under AA on a few light bases (Olive light is
+            // 4.26:1 upstream); the port keeps those values, so only the Blood theme, which this
+            // port authored, is held to the full 4.5:1
+            let floor: f32 = if base is .Blood { 4.5 } else { 4.0 }
+            assert contrast(t.muted_foreground, t.background) >= floor
+            assert contrast(t.muted_foreground, t.muted) >= floor - 0.5
+        }
+    }
+}

@@ -1,0 +1,9 @@
+# Build outputs
+/BloodMITM
+/BloodMITM.app/
+/assets/AppIcon.iconset/
+*.o
+*.dSYM/
+
+# macOS
+.DS_Store

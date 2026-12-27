@@ -1,0 +1,83 @@
+/// Card: port of `components/ui/card.tsx`.
+///
+/// ```blood
+/// shadcn.card(mut v, "c", t) { mut v =>
+///     shadcn.card_header(mut v, "h", "Login to your account", "Enter your email below", t)
+///     shadcn.card_content(mut v, "body") { mut v => ... }
+///     shadcn.card_footer(mut v, "foot") { mut v => ... }
+/// }
+/// ```
+namespace shadcn
+
+/// `<Card>`: `flex flex-col gap-6 rounded-xl border bg-card py-6 shadow-sm`.
+pub fn card<Msg>(mut v: ui.View<Msg>, key: str, t: Theme, body: (mut ui.View<Msg>) -> ()) {
+    card_sized(mut v, key, .Fill, t, body)
+}
+
+/// A card of width `w` (`w-full max-w-sm` is `.Fixed { pt: 384.0 }`).
+pub fn card_sized<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, t: Theme, body: (mut ui.View<Msg>) -> ()) {
+    let st = v.style(ui.Style {
+        bg: .Some(t.card)
+        color: .Some(t.card_foreground)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: t.radius_xl()
+        corners: .Rounded
+        pad: ui.Insets.xy(0.0, 24.0)
+        shadow_blur: 3.0
+        shadow_dy: 1.0
+        shadow_alpha: if t.dark { 0.0 } else { 0.06 }
+    })
+    v.col(key, ui.Box { style: st, w, gap: 24.0 }) { mut v => body(mut v) }
+}
+
+/// `<CardHeader>` with `<CardTitle>` and `<CardDescription>` (either may be empty).
+pub fn card_header<Msg>(mut v: ui.View<Msg>, key: str, title: str, description: str, t: Theme) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) })
+    v.col(key, ui.Box { style: pad, gap: 6.0 }) { mut v =>
+        if title != "" { card_title(mut v, "title", title, t) }
+        if description != "" { card_description(mut v, "description", description, t) }
+    }
+}
+
+/// `<CardHeader>` with a `<CardAction>` in the top-right corner.
+pub fn card_header_action<Msg>(mut v: ui.View<Msg>, key: str, title: str, description: str, t: Theme, action: (mut ui.View<Msg>) -> ()) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) })
+    v.row(key, ui.Box { style: pad, gap: 8.0, align: .Start }) { mut v =>
+        v.col("text", ui.Box { gap: 6.0 }) { mut v =>
+            if title != "" { card_title(mut v, "title", title, t) }
+            if description != "" { card_description(mut v, "description", description, t) }
+        }
+        v.row("action", ui.Box { w: .Hug }) { mut v => action(mut v) }
+    }
+}
+
+/// `<CardTitle>`: `leading-none font-semibold`.
+pub fn card_title<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    let st = v.style(ui.Style { font: t.font(16.0, ui.FACE_SEMIBOLD), color: .Some(t.card_foreground) })
+    v.text_box(key, s, .Fill, .Hug, st)
+    v.describe_heading()
+}
+
+/// `<CardDescription>`: `text-sm text-muted-foreground`.
+pub fn card_description<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    para(mut v, key, s, t, 14.0, ui.FACE_REGULAR, t.muted_foreground)
+}
+
+/// `<CardContent>`: `px-6`.
+pub fn card_content<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) })
+    v.col(key, ui.Box { style: pad, gap: 16.0 }) { mut v => body(mut v) }
+}
+
+/// `<CardFooter>`: `flex items-center px-6`.
+pub fn card_footer<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) })
+    v.row(key, ui.Box { style: pad, gap: 8.0, align: .Center }) { mut v => body(mut v) }
+}
+
+/// A footer laid out as a column (`flex-col gap-2`), for stacked full-width buttons.
+pub fn card_footer_col<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    let pad = v.style(ui.Style { pad: ui.Insets.xy(24.0, 0.0) })
+    v.col(key, ui.Box { style: pad, gap: 8.0 }) { mut v => body(mut v) }
+}

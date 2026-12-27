@@ -1,0 +1,91 @@
+/// JSON pretty-printer and cURL command generator for BloodMITM.
+namespace bloodmitm
+
+priv fn push_indent(mut out: std.bytes.Bytes, depth: u64) {
+    let n: u64 = if depth > 12u64 { 12u64 } else { depth }
+    for _i in 0u64..n {
+        out.push_str("  ")
+    }
+}
+
+/// Formats JSON text with 2-space indentation; returns original text if it doesn't look like JSON.
+pub fn pretty_body(raw: str) -> str {
+    let trimmed = std.text.trim(raw)
+    if trimmed.len() == 0u64 { return "(empty body)" }
+    let first: u8 = trimmed.byte(0u64)
+    if first != 123u8 && first != 91u8 { return raw.clone() } // '{' or '['
+
+    let out = std.bytes.Bytes.with_capacity(trimmed.len() + 256u64)
+    let depth: u64 = 0u64
+    let in_str: bool = false
+    let esc: bool = false
+    let limit: u64 = if trimmed.len() > 65536u64 { 65536u64 } else { trimmed.len() }
+
+    for i in 0u64..limit {
+        let b: u8 = trimmed.byte(i)
+        if in_str {
+            out.push_byte(b)
+            if esc {
+                esc = false
+            } else if b == 92u8 { // '\'
+                esc = true
+            } else if b == 34u8 { // '"'
+                in_str = false
+            }
+            continue
+        }
+        if b == 34u8 {
+            in_str = true
+            out.push_byte(b)
+        } else if b == 123u8 || b == 91u8 { // '{' '['
+            out.push_byte(b)
+            depth += 1u64
+            out.push_byte(10u8)
+            push_indent(mut out, depth)
+        } else if b == 125u8 || b == 93u8 { // '}' ']'
+            if depth > 0u64 { depth -= 1u64 }
+            out.push_byte(10u8)
+            push_indent(mut out, depth)
+            out.push_byte(b)
+        } else if b == 44u8 { // ','
+            out.push_byte(b)
+            out.push_byte(10u8)
+            push_indent(mut out, depth)
+        } else if b == 58u8 { // ':'
+            out.push_str(": ")
+        } else if b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 {
+            // skip extra whitespace outside strings
+        } else {
+            out.push_byte(b)
+        }
+    }
+    if trimmed.len() > limit {
+        out.push_str("\n... (truncated)")
+    }
+    out.to_str() ?? raw.clone()
+}
+
+pub fn build_curl(method: str, scheme: str, host: str, path: str, req_body: str) -> str {
+    let url = "${scheme}://${host}${path}"
+    let cmd = "curl -i -X ${method} '${url}'"
+    if req_body.len() > 0u64 {
+        let preview = if req_body.len() > 2048u64 {
+            let end = req_body.floor_char_boundary(2048u64)
+            req_body[0..end].clone()
+        } else {
+            req_body.clone()
+        }
+        return "${cmd} \\\n  -d '${preview}'"
+    }
+    cmd
+}
+
+pub fn truncate(s: str, max_len: u64) -> str {
+    if s.len() <= max_len { return s.clone() }
+    if max_len <= 3u64 {
+        let end = s.floor_char_boundary(max_len)
+        return s[0..end].clone()
+    }
+    let end = s.floor_char_boundary(max_len - 3u64)
+    "${s[0..end]}..."
+}

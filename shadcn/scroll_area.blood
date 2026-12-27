@@ -1,0 +1,90 @@
+/// ScrollArea and Resizable: ports of `scroll-area.tsx` and `resizable.tsx`.
+namespace shadcn
+
+/// `<ScrollArea className="h-72 w-48 rounded-md border">`: a bordered scrolling box.
+pub fn scroll_area<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: f32, bordered: bool, t: Theme, body: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style {
+        border_w: if bordered { 1.0 } else { 0.0 }
+        border: .Some(t.border)
+        radius: t.radius_md()
+        corners: .Rounded
+        clip_children: true
+    })
+    v.col(key, ui.Box { style: st, w, h: .Fixed { pt: h } }) { mut v =>
+        v.scroll("viewport", ui.Box { h: .Fill }) { mut v => body(mut v) }
+    }
+}
+
+/// The size of the first panel of a [[resizable]] group, and the drag in progress.
+@derive(Copy)
+pub struct ResizableState {
+    /// First panel size in points.
+    pub size: f32 = 240.0
+    pub min: f32 = 80.0
+    pub max: f32 = 100000.0
+    priv origin: f32 = 0.0
+}
+
+/// A first panel of `size` points, kept within `min`..=`max` while dragging.
+pub fn ResizableState.new(size: f32, min: f32, max: f32) -> ResizableState {
+    ResizableState { size, min, max, origin: size }
+}
+
+/// Applies a handle drag (from [[resizable]]'s `on_drag`) to the panel size.
+pub fn ResizableState.drag(mut s: ResizableState, ev: ui.DragEvent, vertical: bool) {
+    match ev.kind {
+        ui.DragKind.Start => s.origin = s.size
+        ui.DragKind.Move | ui.DragKind.End => {
+            let d = if vertical { ev.y - ev.start_y } else { ev.x - ev.start_x }
+            s.size = std.num.clamp(s.origin + d, s.min, s.max)
+        }
+        ui.DragKind.Cancel => s.size = s.origin
+    }
+}
+
+/// `<ResizablePanelGroup>` of two panels split by a `<ResizableHandle withHandle>`. Dragging the
+/// handle sends `on_drag(ev)`; feed it to [[ResizableState.drag]].
+pub fn resizable<Msg>(mut v: ui.View<Msg>, key: str, s: ResizableState, vertical: bool, h: f32, t: Theme, on_drag: ui.DragEvent -> Option<Msg>, first: |mut ui.View<Msg>| -> (), second: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style { border_w: 1.0, border: .Some(t.border), radius: t.radius_lg(), corners: .Rounded, clip_children: true })
+    if vertical {
+        v.col(key, ui.Box { style: st, h: .Fixed { pt: h } }) { mut v =>
+            v.col("a", ui.Box { h: .Fixed { pt: s.size } }) { mut v => first(mut v) }
+            handle(mut v, true, t, on_drag)
+            v.col("b", ui.Box { h: .Fill }) { mut v => second(mut v) }
+        }
+    } else {
+        v.row(key, ui.Box { style: st, h: .Fixed { pt: h } }) { mut v =>
+            v.col("a", ui.Box { w: .Fixed { pt: s.size }, h: .Fill }) { mut v => first(mut v) }
+            handle(mut v, false, t, on_drag)
+            v.col("b", ui.Box { h: .Fill }) { mut v => second(mut v) }
+        }
+    }
+}
+
+priv fn handle<Msg>(mut v: ui.View<Msg>, vertical: bool, t: Theme, on_drag: ui.DragEvent -> Option<Msg>) {
+    let line = v.style(ui.Style { bg: .Some(t.border) })
+    let grip = v.style(ui.Style { bg: .Some(t.border), border_w: 1.0, border: .Some(t.border), radius: 2.0, corners: .Rounded })
+    if vertical {
+        v.stack("handle", ui.Box { h: .Fixed { pt: 1.0 } }) { mut v =>
+            v.rect("line", ui.Box { style: line, h: .Fixed { pt: 1.0 } })
+            v.col("hit", ui.Box { h: .Fixed { pt: 0.0 }, justify: .Center, align: .Center }) { mut v =>
+                v.row("grip", ui.Box { style: grip, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.on_drag(on_drag)
+                    v.describe(0u8, "Resize")
+                    icon(mut v, "dots", "ellipsis", 10.0, t.foreground)
+                }
+            }
+        }
+    } else {
+        v.stack("handle", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill }) { mut v =>
+            v.rect("line", ui.Box { style: line, w: .Fixed { pt: 1.0 }, h: .Fill })
+            v.row("hit", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fill, justify: .Center, align: .Center }) { mut v =>
+                v.col("grip", ui.Box { style: grip, w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 16.0 }, align: .Center, justify: .Center }) { mut v =>
+                    v.on_drag(on_drag)
+                    v.describe(0u8, "Resize")
+                    icon(mut v, "dots", "ellipsis", 10.0, t.foreground)
+                }
+            }
+        }
+    }
+}

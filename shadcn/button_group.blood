@@ -1,0 +1,40 @@
+/// ButtonGroup: port of `components/ui/button-group.tsx`.
+///
+/// Give each button `group: shadcn.group_pos(i, n, vertical)` so the inner corners square off.
+namespace shadcn
+
+/// `<ButtonGroup>`: buttons joined edge to edge, in a row (or `vertical` column).
+pub fn button_group<Msg>(mut v: ui.View<Msg>, key: str, vertical: bool, body: (mut ui.View<Msg>) -> ()) {
+    if vertical {
+        v.col(key, ui.Box { w: .Hug }) { mut v => body(mut v) }
+    } else {
+        v.row(key, ui.Box { w: .Hug, align: .Center }) { mut v => body(mut v) }
+    }
+}
+
+/// `<ButtonGroupText>`: `rounded-md border bg-muted px-4 text-sm font-medium shadow-xs`.
+pub fn button_group_text<Msg>(mut v: ui.View<Msg>, key: str, s: str, pos: GroupPos, t: Theme) {
+    let st = v.style(ui.Style {
+        bg: .Some(t.muted)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: t.radius_md()
+        radii: pos.radii(t.radius_md())
+        corners: .Rounded
+        pad: ui.Insets.xy(16.0, 0.0)
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 36.0 }, align: .Center }) { mut v =>
+        text(mut v, "text", s, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+    }
+}
+
+/// `<ButtonGroupSeparator>`: a 1px `bg-input` divider between grouped buttons.
+pub fn button_group_separator<Msg>(mut v: ui.View<Msg>, key: str, vertical: bool, t: Theme) {
+    let st = v.style(ui.Style { bg: .Some(t.input) })
+    if vertical {
+        v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } })
+    } else {
+        v.rect(key, ui.Box { style: st, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 36.0 } })
+    }
+    v.decorative()
+}

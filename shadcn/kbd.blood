@@ -1,0 +1,16 @@
+/// Kbd: port of `components/ui/kbd.tsx`.
+namespace shadcn
+
+/// `<Kbd>`: a keycap, such as `"⌘"` or `"Ctrl"`.
+pub fn kbd<Msg>(mut v: ui.View<Msg>, key: str, keys: str, t: Theme) {
+    let st = v.style(ui.Style { bg: .Some(t.muted), radius: t.radius_sm(), corners: .Rounded, pad: ui.Insets.xy(4.0, 0.0) })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 20.0 }, min_w: 20.0, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        text(mut v, "keys", keys, t, 12.0, ui.FACE_MEDIUM, t.muted_foreground)
+    }
+}
+
+/// `<KbdGroup>`: keycaps in a row, `gap-1`.
+pub fn kbd_group<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v => body(mut v) }
+}

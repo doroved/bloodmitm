@@ -1,0 +1,58 @@
+# BloodMITM
+
+> **Experimental project** — This app is a weekend experiment built to explore the [Blood](https://blood-lang.org/) programming language and its native GPU UI stack. It is **not** a complete or production-ready proxy and will **not** be actively maintained. Feel free to fork it, break it, and play around!
+
+A native macOS HTTP/HTTPS MITM debugging proxy written in [Blood](https://blood-lang.org/) + C/Objective-C (OpenSSL 3, `libproc`, AppKit/CoreGraphics).
+
+![BloodMITM Screenshot](assets/screenshot.png)
+
+## Features
+
+- **HTTP & HTTPS MITM decryption** with an auto-generated local EC P-256 Root CA (`~/.bloodmitm/ca.crt`) and dynamic per-host leaf certificates
+- **One-click macOS integration** — install/remove Root CA in login Keychain and toggle macOS System Proxy directly from the UI (auto-restored on exit)
+- **Upstream proxy chaining** — route traffic through an HTTP or SOCKS5 upstream proxy (`IP:PORT`)
+- **Process attribution** — displays the originating macOS app name, PID, and native app icon for each request
+- **Virtualized UI** — smooth virtualized traffic list and syntax-highlighted code viewer (JSON, HTML, CSS, HTTP headers) with word-wrap toggle, Replay, and cURL export
+- **EN / RU localization** — auto-detects macOS system language (fallback EN), persisted in `~/.bloodmitm/prefs.txt`
+
+## UI Library
+
+Built on Blood's native GPU `ui` package and styled with **[bloodcn](https://github.com/dazacode/bloodcn)** (a `shadcn/ui` port for Blood, vendored in [`shadcn/`](shadcn/)).
+
+## Requirements
+
+- macOS (Apple Silicon / Homebrew)
+- [Blood](https://blood-lang.org/) toolchain (`blood 0.0.23+`)
+- OpenSSL 3 via Homebrew:
+  ```sh
+  brew install openssl@3
+  ```
+
+## Build & Run
+
+```sh
+# Release build
+blood build --release -o BloodMITM
+
+# Run (default port 8888, or pass a custom port)
+./BloodMITM 7777
+
+# Headless CLI logging mode
+./BloodMITM --headless 7777
+```
+
+### Package as `BloodMITM.app` (optional)
+
+```sh
+mkdir -p BloodMITM.app/Contents/MacOS BloodMITM.app/Contents/Resources
+cp BloodMITM BloodMITM.app/Contents/MacOS/BloodMITM
+cp assets/AppIcon.icns BloodMITM.app/Contents/Resources/AppIcon.icns
+codesign --force --deep --sign - BloodMITM.app
+open BloodMITM.app
+```
+
+## Runtime Files
+
+Local state is stored outside the repository in `~/.bloodmitm/`:
+- `ca.crt` / `ca.key` — auto-generated local Root CA (never commit or share `ca.key`)
+- `prefs.txt` — saved UI preferences (port, upstream proxy, language, theme, sort & wrap settings)

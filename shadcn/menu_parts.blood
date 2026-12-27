@@ -1,0 +1,111 @@
+/// Pieces shared by Select, DropdownMenu, ContextMenu, Menubar, Command and Combobox:
+/// the `relative flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm` row and its friends.
+namespace shadcn
+
+/// How a menu row marks itself.
+@derive(Copy, Eq, Show)
+pub enum Mark { None, Check, Radio }
+
+/// Options for one [[menu_item]].
+pub struct ItemProps {
+    pub icon: str = ""
+    pub shortcut: str = ""
+    pub disabled: bool = false
+    /// `variant="destructive"`.
+    pub destructive: bool = false
+    /// `inset`: leaves room for a check or radio mark.
+    pub inset: bool = false
+    pub mark: Mark = .None
+    pub checked: bool = false
+    /// Draws a check on the right (Select items).
+    pub selected: bool = false
+    /// Draws a chevron on the right (`SubTrigger`).
+    pub submenu: bool = false
+    /// Paints the row as keyboard-highlighted.
+    pub highlighted: bool = false
+}
+
+/// A menu row that sends `msg`. Hover and keyboard focus tint it `bg-accent`.
+pub fn menu_item<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: ItemProps, t: Theme, move msg: Msg) {
+    let fg = if p.destructive { t.destructive } else { t.popover_foreground }
+    let hover_fg = if p.destructive { t.destructive } else { t.accent_foreground }
+    let hover_bg = if p.destructive { t.destructive.scale_alpha(if t.dark { 0.2 } else { 0.1 }) } else { t.accent }
+    let left = if p.inset || !(p.mark is .None) { 32.0 } else { 8.0 }
+    let right = if p.selected { 32.0 } else { 8.0 }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(if p.highlighted { hover_bg } else { ui.Color.clear() })
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(hover_bg)
+        hover_color: .Some(hover_fg)
+        radius: t.radius_sm()
+        corners: .Rounded
+        pad: ui.Insets { left, top: 0.0, right, bottom: 0.0 }
+        opacity: if p.disabled { 0.5 } else { 1.0 }
+        focus_for: id
+    })
+    v.stack(key, ui.Box { h: .Fixed { pt: 32.0 } }) { mut v =>
+        v.row("row", ui.Box { style: st, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            if p.disabled { let _ = move msg; v.describe(ui.DISABLED, label) } else { v.on_click(move msg) }
+            if p.mark is .Check || p.mark is .Radio { v.describe_switch(p.checked) }
+            if p.icon != "" { icon(mut v, "icon", p.icon, 16.0, if p.destructive { t.destructive } else { t.muted_foreground }) }
+            let lst = v.style(ui.Style { font: t.font(14.0, ui.FACE_REGULAR), color: .Some(fg), hover_color: .Some(hover_fg), inherit_hover: true })
+            v.text_box("label", label, .Fill, .Hug, lst)
+            if p.shortcut != "" {
+                let sf = ui.Font { letter_spacing: 1.5, ..t.font(12.0, ui.FACE_REGULAR) }
+                let sst = v.style(ui.Style { font: sf, color: .Some(t.muted_foreground) })
+                line(mut v, "shortcut", p.shortcut, sf, sst)
+            }
+            if p.submenu { icon(mut v, "chevron", "chevron.right", 16.0, t.muted_foreground) }
+        }
+        if p.mark is .Check && p.checked {
+            v.row("mark", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                icon(mut v, "check", "checkmark", 14.0, fg)
+            }
+        }
+        if p.mark is .Radio && p.checked {
+            v.row("mark", ui.Box { w: .Fixed { pt: 32.0 }, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.decorative()
+                let dot = v.style(ui.Style { bg: .Some(fg), corners: .Circle })
+                v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+            }
+        }
+        if p.selected {
+            v.row("sel", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                v.decorative()
+                icon(mut v, "check", "checkmark", 14.0, fg)
+            }
+        }
+    }
+}
+
+/// `<DropdownMenuLabel>`: `px-2 py-1.5 text-sm font-medium`.
+pub fn menu_label<Msg>(mut v: ui.View<Msg>, key: str, s: str, inset: bool, t: Theme) {
+    let st = v.style(ui.Style { pad: ui.Insets { left: if inset { 32.0 } else { 8.0 }, top: 6.0, right: 8.0, bottom: 6.0 } })
+    v.row(key, ui.Box { style: st }) { mut v => text(mut v, "text", s, t, 14.0, ui.FACE_MEDIUM, t.popover_foreground) }
+}
+
+/// `<SelectLabel>`: `px-2 py-1.5 text-xs text-muted-foreground`.
+pub fn menu_group_label<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
+    v.row(key, ui.Box { style: st }) { mut v => text(mut v, "text", s, t, 12.0, ui.FACE_REGULAR, t.muted_foreground) }
+}
+
+/// `<DropdownMenuSeparator>`: `-mx-1 my-1 h-px bg-border`.
+pub fn menu_separator<Msg>(mut v: ui.View<Msg>, key: str, t: Theme) {
+    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0) })
+    v.col(key, ui.Box { style: st }) { mut v => separator(mut v, "rule", t) }
+}
+
+/// The `p-1` popover surface holding menu rows.
+pub fn menu_panel<Msg>(mut v: ui.View<Msg>, key: str, max_h: f32, t: Theme, body: (mut ui.View<Msg>) -> ()) {
+    let st = v.style(popover_surface(t, 4.0))
+    if max_h > 0.0 {
+        v.col(key, ui.Box { style: st, h: .Hug, max_h }) { mut v =>
+            v.scroll("scroll", ui.Box { h: .Hug, max_h: max_h - 10.0 }) { mut v => body(mut v) }
+        }
+    } else {
+        v.col(key, ui.Box { style: st, h: .Hug }) { mut v => body(mut v) }
+    }
+}

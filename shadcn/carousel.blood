@@ -1,0 +1,23 @@
+/// Carousel: port of `components/ui/carousel.tsx` (embla). One slide at a time with round
+/// Previous/Next buttons; Left and Right arrow keys page too.
+namespace shadcn
+
+/// `<Carousel>`: shows slide `index` of `count` (drawn by `slide(v, i)`) in a `width` x `height`
+/// viewport. `go(i)` asks for slide `i`.
+pub fn carousel<Msg>(mut v: ui.View<Msg>, key: str, index: u64, count: u64, width: f32, height: f32, t: Theme, go: u64 -> Msg, slide: |mut ui.View<Msg>, u64| -> ()) {
+    let i = if count == 0 { 0 } else { std.num.min(index, count - 1) }
+    v.row(key, ui.Box { w: .Hug, gap: 16.0, align: .Center }) { mut v =>
+        button(mut v, "prev", "Previous slide", ButtonProps { variant: .Outline, size: .IconSm, icon: "arrow.left", disabled: i == 0, group: .Alone }, t, go(if i > 0 { i - 1 } else { 0 }))
+        let vp = v.style(ui.Style { clip_children: true })
+        v.stack("viewport", ui.Box { style: vp, w: .Fixed { pt: width }, h: .Fixed { pt: height } }) { mut v =>
+            v.key(.Left, ui.Mods {}, go(if i > 0 { i - 1 } else { 0 }))
+            v.key(.Right, ui.Mods {}, go(if i + 1 < count { i + 1 } else { i }))
+            let st = v.style(ui.Style { fade_enter: true, fade_exit: true })
+            v.col_ix(i, ui.Box { style: st, w: .Fill, h: .Fill }) { mut v =>
+                v.describe(0u8, "slide")
+                slide(mut v, i)
+            }
+        }
+        button(mut v, "next", "Next slide", ButtonProps { variant: .Outline, size: .IconSm, icon: "arrow.right", disabled: i + 1 >= count }, t, go(if i + 1 < count { i + 1 } else { i }))
+    }
+}

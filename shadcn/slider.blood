@@ -1,0 +1,89 @@
+/// Slider: port of `components/ui/slider.tsx`.
+namespace shadcn
+
+/// Range and step of a [[slider]].
+@derive(Copy)
+pub struct SliderProps {
+    pub min: f32 = 0.0
+    pub max: f32 = 100.0
+    pub step: f32 = 1.0
+    pub disabled: bool = false
+}
+
+priv const THUMB: f32 = 16.0
+
+/// Snaps `x` into range and onto the step grid.
+pub fn SliderProps.snap(p: SliderProps, x: f32) -> f32 {
+    let c = std.num.clamp(x, p.min, std.num.max(p.max, p.min))
+    if p.step <= 0.0 { return c }
+    let n = std.f32.round((c - p.min) / p.step)
+    std.num.clamp(p.min + n * p.step, p.min, std.num.max(p.max, p.min))
+}
+
+/// `value` as a 0..1 fraction of the range.
+pub fn SliderProps.ratio(p: SliderProps, value: f32) -> f32 {
+    let span = p.max - p.min
+    if span <= 0.0 { 0.0 } else { std.num.clamp((value - p.min) / span, 0.0, 1.0) }
+}
+
+/// `<Slider>`: drag or use the arrow keys; `on_change(next)` is sent for each new value.
+pub fn slider<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, label: str, value: f32, props: SliderProps, t: Theme, on_change: f32 -> Msg) {
+    let r = props.ratio(value)
+    let root = v.style(ui.Style { opacity: if props.disabled { 0.5 } else { 1.0 } })
+    v.stack(key, ui.Box { style: root, h: .Fixed { pt: 20.0 } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let hit = v.style(ui.Style { bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8) })
+        let pct = std.f32.round(r * 100.0).to_u64()
+        if props.disabled {
+            v.col("action", ui.Box { style: hit, w: .Fill, h: .Fill }) { mut v => v.describe_u64(ui.DISABLED, pct) }
+        } else {
+            let up = on_change(props.snap(value + props.step))
+            let down = on_change(props.snap(value - props.step))
+            v.button_box("action", label, .Fill, .Fill, hit, up.clone())
+            v.describe_u64(0u8, pct)
+            v.on_drag { ev: ui.DragEvent =>
+                if ev.kind is .Cancel { return .None }
+                let span = ev.rect.w - THUMB
+                let f = if span > 0.0 { (ev.x - ev.rect.x - THUMB * 0.5) / span } else { 0.0 }
+                let next = props.snap(props.min + std.num.clamp(f, 0.0, 1.0) * (props.max - props.min))
+                if next == value { .None } else { .Some(on_change(next)) }
+            }
+            v.on_key(.Right, ui.Mods {}, up.clone())
+            v.on_key(.Up, ui.Mods {}, move up)
+            v.on_key(.Left, ui.Mods {}, down.clone())
+            v.on_key(.Down, ui.Mods {}, move down)
+            v.on_key(.Home, ui.Mods {}, on_change(props.min))
+            v.on_key(.End, ui.Mods {}, on_change(props.max))
+        }
+        // track: [range r | half thumb | half thumb | rest 1-r]
+        v.row("track_row", ui.Box { h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let track = v.style(ui.Style { bg: .Some(t.muted), corners: .Capsule, clip_children: true })
+            let cols = [ui.GridTrack.Fr { n: r + 0.00001 }, ui.GridTrack.Fixed { pt: THUMB * 0.5 }, ui.GridTrack.Fixed { pt: THUMB * 0.5 }, ui.GridTrack.Fr { n: 1.0 - r + 0.00001 }]
+            v.grid("track", ui.Box { style: track, h: .Fixed { pt: 6.0 } }, cols) { mut v =>
+                let range = v.style(ui.Style { bg: .Some(t.primary) })
+                v.rect("range", ui.Box { style: range, w: .Fill, h: .Fixed { pt: 6.0 } })
+                v.rect("range_cap", ui.Box { style: range, w: .Fill, h: .Fixed { pt: 6.0 } })
+                v.spacer("rest_cap", .Fill, .Fixed { pt: 6.0 })
+                v.spacer("rest", .Fill, .Fixed { pt: 6.0 })
+            }
+        }
+        let cols = [ui.GridTrack.Fr { n: r + 0.00001 }, ui.GridTrack.Fixed { pt: THUMB }, ui.GridTrack.Fr { n: 1.0 - r + 0.00001 }]
+        v.grid("thumb_row", ui.Box { h: .Fill, align: .Center }, cols) { mut v =>
+            v.decorative()
+            v.spacer("before", .Fill, .Fixed { pt: 1.0 })
+            let thumb = v.style(ui.Style {
+                bg: .Some(ui.Color.from_rgb(0xffffffu32, 1.0))
+                border_w: 1.0
+                border: .Some(t.primary)
+                corners: .Circle
+                shadow_blur: 3.0
+                shadow_dy: 1.0
+                shadow_alpha: 0.1
+                focus_for: owner
+            })
+            v.rect("thumb", ui.Box { style: thumb, w: .Fixed { pt: THUMB }, h: .Fixed { pt: THUMB } })
+            v.spacer("after", .Fill, .Fixed { pt: 1.0 })
+        }
+    }
+}

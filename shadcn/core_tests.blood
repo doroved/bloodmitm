@@ -1,0 +1,89 @@
+namespace shadcn
+
+@derive(Copy, Eq)
+enum FMsg { Close, Hit, Trig }
+
+@derive(Copy)
+struct FState { side: Side, align: Align, closes: u64 = 0, hits: u64 = 0 }
+
+fn fdraw(s: FState, mut v: ui.View<FMsg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.all(200.0) })
+    v.col("root", ui.Box { h: .Fill, style: pad }) { mut v =>
+        floating(mut v, "pop", true, Float { side: s.side, align: s.align, width: 60.0, offset: 4.0 }, FMsg.Close, { mut v =>
+            v.button_box("trigger", "T", .Fixed { pt: 100.0 }, .Fixed { pt: 40.0 }, ui.StyleId.none(), FMsg.Trig)
+        }, { mut v =>
+            let st = v.style(popover_surface(NEUTRAL_LIGHT, 0.0))
+            v.col("panel", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v => v.on_click(FMsg.Hit) }
+        })
+    }
+}
+
+fn fon(mut s: FState, move msg: FMsg, move cmds: ui.Cmds<FMsg>) -> ui.Cmds<FMsg> {
+    match msg { .Close => s.closes += 1, .Hit => s.hits += 1, .Trig => {} }
+    move cmds
+}
+
+fn panel_rect(side: Side, align: Align) -> ui.Rect {
+    let s = FState { side, align }
+    let w = ui.Scene.open<FMsg>(128, 600.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, fdraw)
+    let row_like = side is .Bottom | .Top
+    let anchor = if row_like { "anchor" } else { "anchor" }
+    let id = ui.key("root").child("pop").child("layer").child(anchor).child("pin").child("float").child("panel")
+    w.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+}
+
+test "floating panel lands on each side of the trigger" {
+    // trigger is at (200, 200) size 100x40
+    let b = panel_rect(.Bottom, .Start)
+    assert b.x == 200.0 && b.y == 244.0
+    let bc = panel_rect(.Bottom, .Center)
+    assert bc.x == 220.0
+    let be = panel_rect(.Bottom, .End)
+    assert be.x == 240.0
+    let tp = panel_rect(.Top, .Start)
+    assert tp.y + tp.h == 196.0 && tp.x == 200.0
+    let te = panel_rect(.Top, .End)
+    assert te.x == 240.0
+    let r = panel_rect(.Right, .Start)
+    assert r.x == 304.0 && r.y == 200.0
+    let l = panel_rect(.Left, .Start)
+    assert l.x + l.w == 196.0
+}
+
+fn fdraw_wide(s: FState, mut v: ui.View<FMsg>) {
+    let pad = v.style(ui.Style { pad: ui.Insets.all(200.0) })
+    v.row("root", ui.Box { h: .Fill, style: pad }) { mut v =>
+        floating(mut v, "pop", true, Float { side: s.side, align: s.align, width: 240.0, offset: 4.0 }, FMsg.Close, { mut v =>
+            v.button_box("trigger", "T", .Fixed { pt: 100.0 }, .Fixed { pt: 40.0 }, ui.StyleId.none(), FMsg.Trig)
+        }, { mut v =>
+            v.col("panel", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 } }) { mut v => v.on_click(FMsg.Hit) }
+        })
+        v.button_box("next", "N", .Fixed { pt: 50.0 }, .Fixed { pt: 40.0 }, ui.StyleId.none(), FMsg.Trig)
+    }
+}
+
+test "an open panel wider than its trigger does not push siblings" {
+    for side in [Side.Bottom, Side.Top, Side.Right, Side.Left] {
+        let s = FState { side, align: .Center }
+        let w = ui.Scene.open<FMsg>(128, 800.0, 600.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, fdraw_wide)
+        let next = w.rect_of(ui.key("root").child("next")) ?? ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 }
+        assert next.x == 300.0
+    }
+}
+
+test "outside click and escape close, panel click does not" {
+    let s = FState { side: .Bottom, align: .Start }
+    let w = ui.Scene.open<FMsg>(128, 600.0, 600.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, fdraw)
+    w.input_with(mut s, .Down { x: 210.0, y: 255.0 }, fdraw, fon)
+    w.input_with(mut s, .Up { x: 210.0, y: 255.0 }, fdraw, fon)
+    assert s.hits == 1 && s.closes == 0
+    w.input_with(mut s, .Down { x: 20.0, y: 20.0 }, fdraw, fon)
+    w.input_with(mut s, .Up { x: 20.0, y: 20.0 }, fdraw, fon)
+    assert s.closes == 1
+}

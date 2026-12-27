@@ -1,0 +1,221 @@
+/// EN / RU localization for BloodMITM. Auto-detects macOS system language with EN fallback.
+namespace bloodmitm
+
+@derive(Copy, Eq)
+pub enum UiLang { En, Ru }
+
+pub struct Strings {
+    pub sys_on: str
+    pub sys_off: str
+    pub other_proxy: str
+    pub ca_trusted: str
+    pub ca_install_short: str
+    pub ca_installing_short: str
+    pub ca_error_short: str
+    pub settings: str
+    pub traffic: str
+    pub pause: str
+    pub resume: str
+    pub clear: str
+    pub filter_placeholder: str
+    pub no_requests: str
+    pub no_requests_hint: str
+    pub setup_root_ca: str
+    pub replay: str
+    pub tab_response: str
+    pub tab_request: str
+    pub tab_headers: str
+    pub tab_curl: str
+    pub req_headers: str
+    pub res_headers: str
+    pub replay_curl: str
+    pub req_error: str
+    pub select_req: str
+    pub select_req_hint: str
+    pub ready_title: str
+    pub ready_hint: str
+    pub setup_local_ca: str
+    pub set_title: str
+    pub set_desc: str
+    pub port_label: str
+    pub apply: str
+    pub port_err_range: str
+    pub port_err_bind: str
+    pub up_label: str
+    pub up_placeholder: str
+    pub up_err: str
+    pub up_cleared: str
+    pub up_saved: str
+    pub newest_title: str
+    pub newest_desc: str
+    pub dark_title: str
+    pub dark_desc: str
+    pub lang_title: str
+    pub lang_desc: str
+    pub done: str
+    pub close: str
+    pub ca_title: str
+    pub ca_desc: str
+    pub ca_st_trusted_t: str
+    pub ca_st_trusted_d: str
+    pub ca_st_wait_t: str
+    pub ca_st_wait_d: str
+    pub ca_st_err_t: str
+    pub ca_st_err_d: str
+    pub ca_st_none_t: str
+    pub ca_st_none_d: str
+    pub ca_curl_label: str
+    pub ca_install_btn: str
+    pub ca_installing_btn: str
+    pub ca_remove_btn: str
+    pub toast_enabling: str
+    pub toast_disabling: str
+    pub toast_replaying: str
+    pub toast_no_replay: str
+    pub toast_cleared: str
+}
+
+pub fn tr(lang: UiLang) -> Strings {
+    match lang {
+        .Ru => Strings {
+            sys_on: "Включено"
+            sys_off: "Выключено"
+            other_proxy: "Чужой прокси"
+            ca_trusted: "CA: Доверен"
+            ca_install_short: "Установить CA"
+            ca_installing_short: "CA: Установка..."
+            ca_error_short: "CA: Ошибка"
+            settings: "Настройки"
+            traffic: "Трафик"
+            pause: "Пауза"
+            resume: "Продолжить"
+            clear: "Очистить"
+            filter_placeholder: "Фильтр: хост, путь, процесс, статус..."
+            no_requests: "Запросов пока нет"
+            no_requests_hint: "Включите прокси выше или направьте curl на http://127.0.0.1:"
+            setup_root_ca: "Настроить Root CA"
+            replay: "Повторить"
+            tab_response: "Ответ"
+            tab_request: "Запрос"
+            tab_headers: "Заголовки"
+            tab_curl: "cURL"
+            req_headers: "Заголовки запроса"
+            res_headers: "Заголовки ответа"
+            replay_curl: "Повторить через cURL"
+            req_error: "Ошибка запроса"
+            select_req: "Выберите запрос"
+            select_req_hint: "Нажмите на любой перехваченный HTTP или HTTPS запрос слева."
+            ready_title: "Готово к перехвату трафика"
+            ready_hint: "HTTP и расшифрованные HTTPS-запросы появятся автоматически."
+            setup_local_ca: "Настроить локальный Root CA"
+            set_title: "Настройки BloodMITM"
+            set_desc: "Порт прокси, порядок списка, язык интерфейса и тема."
+            port_label: "Порт прокси (127.0.0.1)"
+            apply: "Применить"
+            port_err_range: "Введите корректный порт от 1024 до 65535"
+            port_err_bind: "Не удалось занять порт "
+            up_label: "Апстрим-прокси"
+            up_placeholder: "127.0.0.1:1080"
+            up_err: "Введите адрес в формате IP:PORT (например 127.0.0.1:1080)"
+            up_cleared: "Апстрим отключён"
+            up_saved: "Апстрим применён"
+            newest_title: "Свежие запросы сверху"
+            newest_desc: "Выключите, чтобы новые запросы добавлялись вниз"
+            dark_title: "Тёмная тема"
+            dark_desc: "Переключение между тёмной и светлой палитрой Blood"
+            lang_title: "Язык интерфейса"
+            lang_desc: "По умолчанию определяется по языку macOS"
+            done: "Готово"
+            close: "Закрыть"
+            ca_title: "Расшифровка HTTPS (Локальный Root CA)"
+            ca_desc: "BloodMITM подписывает сертификаты на лету вашим локальным EC P-256 Root CA."
+            ca_st_trusted_t: "Доверен в Связке ключей macOS"
+            ca_st_trusted_d: "BloodMITM Local Root CA установлен в login keychain. Расшифровка HTTPS работает автоматически."
+            ca_st_wait_t: "Ожидание подтверждения macOS"
+            ca_st_wait_d: "Подтвердите диалог Связки ключей (Touch ID или пароль) для завершения установки."
+            ca_st_err_t: "Установка отменена или не удалась"
+            ca_st_err_d: "Нажмите «Установить CA» ещё раз или проверьте через curl ниже."
+            ca_st_none_t: "Сертификат не установлен"
+            ca_st_none_d: "Установите локальный Root CA для автоматической расшифровки HTTPS. Путь: "
+            ca_curl_label: "Проверка HTTPS через curl:"
+            ca_install_btn: "Установить и доверять в Keychain"
+            ca_installing_btn: "Установка..."
+            ca_remove_btn: "Удалить из Keychain"
+            toast_enabling: "Включаю прокси..."
+            toast_disabling: "Выключаю прокси..."
+            toast_replaying: "Повторяю запрос..."
+            toast_no_replay: "Нельзя повторить CONNECT"
+            toast_cleared: "Очищено"
+        }
+        .En => Strings {
+            sys_on: "On"
+            sys_off: "Off"
+            other_proxy: "Other Proxy"
+            ca_trusted: "CA: Trusted"
+            ca_install_short: "Install CA"
+            ca_installing_short: "CA: Installing..."
+            ca_error_short: "CA: Error"
+            settings: "Settings"
+            traffic: "Traffic"
+            pause: "Pause"
+            resume: "Resume"
+            clear: "Clear"
+            filter_placeholder: "Filter host, path, app, status..."
+            no_requests: "No requests yet"
+            no_requests_hint: "Enable proxy above or point curl to http://127.0.0.1:"
+            setup_root_ca: "Setup Root CA"
+            replay: "Replay"
+            tab_response: "Response"
+            tab_request: "Request"
+            tab_headers: "Headers"
+            tab_curl: "cURL"
+            req_headers: "Request Headers"
+            res_headers: "Response Headers"
+            replay_curl: "Replay with cURL"
+            req_error: "Request Error"
+            select_req: "Select a request"
+            select_req_hint: "Click any captured HTTP or HTTPS request on the left."
+            ready_title: "Ready to inspect traffic"
+            ready_hint: "HTTP and decrypted HTTPS requests appear automatically."
+            setup_local_ca: "Setup Local Root CA"
+            set_title: "BloodMITM Settings"
+            set_desc: "Configure proxy port, traffic list order, language, and appearance."
+            port_label: "Proxy Listen Port (127.0.0.1)"
+            apply: "Apply"
+            port_err_range: "Enter a valid port between 1024 and 65535"
+            port_err_bind: "Could not bind port "
+            up_label: "Upstream Proxy"
+            up_placeholder: "127.0.0.1:1080"
+            up_err: "Enter address as IP:PORT (e.g. 127.0.0.1:1080)"
+            up_cleared: "Upstream disabled"
+            up_saved: "Upstream applied"
+            newest_title: "Newest requests on top"
+            newest_desc: "Turn off to append new requests to the bottom"
+            dark_title: "Dark theme"
+            dark_desc: "Switch between Blood dark and light palettes"
+            lang_title: "Language"
+            lang_desc: "Defaults to macOS system language (fallback EN)"
+            done: "Done"
+            close: "Close"
+            ca_title: "HTTPS Decryption (Local Root CA)"
+            ca_desc: "BloodMITM signs leaf certificates on the fly using your local EC P-256 Root CA."
+            ca_st_trusted_t: "Trusted in macOS Keychain"
+            ca_st_trusted_d: "BloodMITM Local Root CA is installed in your login keychain. HTTPS decryption works automatically."
+            ca_st_wait_t: "Waiting for macOS Keychain prompt"
+            ca_st_wait_d: "Approve the certificate trust dialog (Touch ID or password) to finish installation."
+            ca_st_err_t: "Installation cancelled or failed"
+            ca_st_err_d: "Click Install & Trust CA again, or run the curl command below."
+            ca_st_none_t: "Certificate not installed"
+            ca_st_none_d: "Install and trust the local Root CA to decrypt HTTPS traffic automatically. Path: "
+            ca_curl_label: "Test HTTPS with curl:"
+            ca_install_btn: "Install & Trust CA in Keychain"
+            ca_installing_btn: "Installing..."
+            ca_remove_btn: "Remove from Keychain"
+            toast_enabling: "Enabling system proxy..."
+            toast_disabling: "Disabling system proxy..."
+            toast_replaying: "Replaying..."
+            toast_no_replay: "Cannot replay CONNECT"
+            toast_cleared: "Cleared"
+        }
+    }
+}

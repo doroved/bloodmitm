@@ -1,0 +1,49 @@
+/// InputOTP: port of `components/ui/input-otp.tsx`.
+namespace shadcn
+
+/// `<InputOTP maxLength>` with slots grouped by `group` (e.g. 3 for "123-456"; 0 = no
+/// separators). Typing goes to one hidden engine field; the slots mirror its text.
+pub fn input_otp<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, length: u64, group: u64, t: Theme, send: (move str) -> Msg) {
+    let slot: f32 = 36.0
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed { pt: slot } }) { mut v =>
+        let field_id = v.scope_id().child("field")
+        let active = std.num.min(value.len(), length - 1)
+        v.row("slots", ui.Box { w: .Hug, h: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.decorative()
+            let groups = if group == 0 { 1 } else { (length + group - 1) / group }
+            for g in 0..groups {
+                if g > 0 {
+                    v.row_ix(g * 2 + 1, ui.Box { w: .Hug, align: .Center }) { mut v => icon(mut v, "sep", "minus", 16.0, t.foreground) }
+                }
+                let first = g * (if group == 0 { length } else { group })
+                let last = std.num.min(first + (if group == 0 { length } else { group }), length)
+                v.row_ix(g * 2, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                    for i in first..last {
+                        let r = t.radius_md()
+                        let radii = if last - first == 1 { ui.CornerRadii.new(r, r, r, r) } else if i == first { ui.CornerRadii.new(r, 0.0, 0.0, r) } else if i + 1 == last { ui.CornerRadii.new(0.0, r, r, 0.0) } else { ui.CornerRadii.zero() }
+                        let is_active = i == active
+                        let st = v.style(ui.Style {
+                            bg: .Some(if t.dark { t.input.scale_alpha(0.3) } else { ui.Color.clear() })
+                            border_w: 1.0
+                            border: .Some(if is_active { t.ring } else { t.input })
+                            radii: .Some(radii)
+                            corners: .Rounded
+                            focus_for: if is_active { field_id } else { ui.NO_KEY }
+                        })
+                        v.row_ix(i, ui.Box { style: st, w: .Fixed { pt: slot }, h: .Fixed { pt: slot }, align: .Center, justify: .Center }) { mut v =>
+                            if i < value.len() {
+                                let ch = value[i..i + 1]
+                                text(mut v, "ch", ch, t, 14.0, ui.FACE_REGULAR, t.foreground)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let fst = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()), caret_ink: .Some(ui.Color.clear()) })
+        v.field("field", label, value, ui.FieldSpec { w: .Fill, h: .Fill, style: fst }) { move next: str =>
+            let n = std.num.min(next.len(), length)
+            if next.is_char_boundary(n) { send(next[0..n].clone()) } else { send(move next) }
+        }
+    }
+}

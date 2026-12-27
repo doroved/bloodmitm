@@ -1,0 +1,119 @@
+/// Chart: port of `components/ui/chart.tsx` (the Recharts wrapper) as native bar, line and
+/// area charts with `ChartLegend`. Series colors come from the theme's `--chart-1..5`.
+namespace shadcn
+
+/// Charts take their data the way shadcn's `ChartConfig` describes it: one `labels[s]` and
+/// `colors[s]` per series `s`, and `values[s * categories.len() + c]` for category `c`. Plain
+/// slices, so a chart frame allocates nothing.
+/// The `--chart-n` color (n = 1..5, wrapping).
+pub fn chart_color(t: Theme, n: u64) -> ui.Color {
+    match n % 5 { 1 => t.chart_1, 2 => t.chart_2, 3 => t.chart_3, 4 => t.chart_4, _ => t.chart_5 }
+}
+
+priv fn max_value(values: [f32]) -> f32 {
+    let m: f32 = 0.0
+    for x in values { if x > m { m = x } }
+    if m <= 0.0 { 1.0 } else { m }
+}
+
+priv fn value_at(values: [f32], ncat: u64, s: u64, c: u64) -> f32 {
+    let i = s * ncat + c
+    if i < values.len() { values[i] } else { 0.0 }
+}
+
+priv fn grid_lines<Msg>(mut v: ui.View<Msg>, h: f32, t: Theme) {
+    v.col("grid", ui.Box { h: .Fixed { pt: h }, justify: .SpaceBetween }) { mut v =>
+        v.decorative()
+        for i in 0..5u64 {
+            let st = v.style(ui.Style { bg: .Some(t.border.scale_alpha(0.6)) })
+            v.col_ix(i, ui.Box { h: .Fixed { pt: 1.0 } }) { mut v => v.rect("l", ui.Box { style: st, h: .Fixed { pt: 1.0 } }) }
+        }
+    }
+}
+
+/// `<ChartContainer><BarChart>`: grouped bars per category (`radius={4}`), horizontal grid
+/// lines and category labels underneath.
+pub fn bar_chart<Msg>(mut v: ui.View<Msg>, key: str, categories: [str], colors: [ui.Color], values: [f32], h: f32, t: Theme) {
+    let top = max_value(values) * 1.1
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.stack("plot", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+            grid_lines(mut v, h, t)
+            v.row("bars", ui.Box { h: .Fill, align: .End, justify: .SpaceAround }) { mut v =>
+                for c in 0..categories.len() {
+                    v.row_ix(c, ui.Box { w: .Hug, h: .Fill, gap: 4.0, align: .End }) { mut v =>
+                        v.describe(0u8, categories[c])
+                        for si in 0..colors.len() {
+                            let val = value_at(values, categories.len(), si, c)
+                            let bh = std.num.max(h * val / top, 1.0)
+                            let st = v.style(ui.Style { bg: .Some(colors[si]), radii: .Some(ui.CornerRadii.new(4.0, 4.0, 0.0, 0.0)), corners: .Rounded, animate: true })
+                            v.col_ix(si, ui.Box { w: .Hug, h: .Fill, justify: .End }) { mut v =>
+                                v.rect("bar", ui.Box { style: st, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: bh } })
+                                v.spring_size()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        axis_labels(mut v, categories, t)
+    }
+}
+
+priv fn axis_labels<Msg>(mut v: ui.View<Msg>, categories: [str], t: Theme) {
+    v.row("axis", ui.Box { justify: .SpaceAround }) { mut v =>
+        for c in 0..categories.len() {
+            let st = v.style(ui.Style { font: ui.Font.aligned(12.0, t.face(ui.FACE_REGULAR), .Center), color: .Some(t.muted_foreground) })
+            v.row_ix(c, ui.Box { w: .Hug }) { mut v =>
+                let n = std.num.min(categories[c].len(), 3)
+                v.text("label", categories[c][0..n], st)
+            }
+        }
+    }
+}
+
+/// `<LineChart>` (or `<AreaChart>` when `area`): one smooth-joined line per series across the
+/// categories, drawn on the GPU canvas.
+pub fn line_chart<Msg>(mut v: ui.View<Msg>, key: str, categories: [str], colors: [ui.Color], values: [f32], width: f32, h: f32, area: bool, t: Theme) {
+    let top = max_value(values) * 1.1
+    v.col(key, ui.Box { w: .Fixed { pt: width }, gap: 8.0 }) { mut v =>
+        v.stack("plot", ui.Box { h: .Fixed { pt: h } }) { mut v =>
+            grid_lines(mut v, h, t)
+            v.canvas_static("lines", ui.Size { w: width, h }) { mut c =>
+                let n = categories.len()
+                if n < 2 { return }
+                let step = width / n.to_f32()
+                for si in 0..colors.len() {
+                    let ink = colors[si]
+                    let fill = ink.scale_alpha(0.25)
+                    for i in 0..(n - 1) {
+                        let x0 = step * (i.to_f32() + 0.5)
+                        let x1 = step * (i.to_f32() + 1.5)
+                        let y0 = h - h * value_at(values, n, si, i) / top
+                        let y1 = h - h * value_at(values, n, si, i + 1) / top
+                        let a = ui.canvas.Pt.new(x0, y0)
+                        let b = ui.canvas.Pt.new(x1, y1)
+                        if area {
+                            c.tri_solid(a, b, ui.canvas.Pt.new(x1, h), fill, 0u32)
+                            c.tri_solid(a, ui.canvas.Pt.new(x1, h), ui.canvas.Pt.new(x0, h), fill, 0u32)
+                        }
+                        c.line(a, b, ui.canvas.StrokeStyle { width: 2.0, ink })
+                    }
+                }
+            }
+        }
+        axis_labels(mut v, categories, t)
+    }
+}
+
+/// `<ChartLegendContent>`: a `h-2 w-2 rounded-[2px]` swatch and label per series.
+pub fn chart_legend<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], colors: [ui.Color], t: Theme) {
+    v.row(key, ui.Box { gap: 16.0, align: .Center, justify: .Center }) { mut v =>
+        for i in 0..std.num.min(labels.len(), colors.len()) {
+            v.row_ix(i, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                let st = v.style(ui.Style { bg: .Some(colors[i]), radius: 2.0, corners: .Rounded })
+                v.rect("swatch", ui.Box { style: st, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+                text(mut v, "label", labels[i], t, 12.0, ui.FACE_REGULAR, t.foreground)
+            }
+        }
+    }
+}

@@ -1,0 +1,58 @@
+/// Tabs: port of `components/ui/tabs.tsx`. Draw the active panel yourself below the list.
+namespace shadcn
+
+@derive(Copy, Eq, Show)
+pub enum TabsVariant { Default, Line }
+
+/// `<TabsList>` with one `<TabsTrigger>` per label; `pick(i)` selects tab `i`.
+pub fn tabs_list<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, variant: TabsVariant, t: Theme, pick: u64 -> Msg) {
+    let underline = variant is .Line
+    let list = v.style(ui.Style {
+        bg: .Some(if underline { ui.Color.clear() } else { t.muted })
+        radius: t.radius_lg()
+        corners: .Rounded
+        pad: ui.Insets.all(3.0)
+    })
+    v.row(key, ui.Box { style: list, w: .Hug, h: .Fixed { pt: 36.0 }, gap: if underline { 4.0 } else { 0.0 }, align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            let on = i == active
+            let fg = if on { t.foreground } else if t.dark { t.muted_foreground } else { t.foreground.scale_alpha(0.6) }
+            let st = v.style(ui.Style {
+                bg: .Some(if on && !underline { if t.dark { t.input.scale_alpha(0.3) } else { t.background } } else { ui.Color.clear() })
+                border_w: 1.0
+                border: .Some(if on && !underline && t.dark { t.input } else { ui.Color.clear() })
+                radius: t.radius_md()
+                corners: .Rounded
+                pad: ui.Insets.xy(8.0, 4.0)
+                shadow_blur: if on && !underline { 2.0 } else { 0.0 }
+                shadow_dy: if on && !underline { 1.0 } else { 0.0 }
+                shadow_alpha: if on && !underline && !t.dark { 0.05 } else { 0.0 }
+                hover_color: .Some(t.foreground)
+                animate: true
+            })
+            v.stack_ix(i, ui.Box { w: .Hug, h: .Fill }) { mut v =>
+                v.row("trigger", ui.Box { style: st, w: .Hug, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                    v.on_click(pick(i))
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, labels[i])
+                    let lst = v.style(ui.Style { font: t.font(14.0, ui.FACE_MEDIUM), color: .Some(fg), hover_color: .Some(t.foreground), inherit_hover: true })
+                    line(mut v, "label", labels[i], t.font(14.0, ui.FACE_MEDIUM), lst)
+                }
+                if underline && on {
+                    v.col("underline", ui.Box { h: .Fill, justify: .End }) { mut v =>
+                        let ul = v.style(ui.Style { bg: .Some(t.foreground) })
+                        v.rect("bar", ui.Box { style: ul, h: .Fixed { pt: 2.0 } })
+                        v.decorative()
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// `<Tabs>`: the list over the active panel, `flex flex-col gap-2`.
+pub fn tabs<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, variant: TabsVariant, t: Theme, pick: u64 -> Msg, panel: |mut ui.View<Msg>, u64| -> ()) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        tabs_list(mut v, "list", labels, active, variant, t, pick)
+        v.col("content", ui.Box {}) { mut v => panel(mut v, active) }
+    }
+}

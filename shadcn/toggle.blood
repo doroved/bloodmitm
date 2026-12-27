@@ -1,0 +1,73 @@
+/// Toggle and ToggleGroup: ports of `components/ui/toggle.tsx` and `toggle-group.tsx`.
+namespace shadcn
+
+@derive(Copy, Eq, Show)
+pub enum ToggleVariant { Default, Outline }
+
+@derive(Copy, Eq, Show)
+pub enum ToggleSize { Default, Sm, Lg }
+
+/// Props for [[toggle]].
+pub struct ToggleProps {
+    pub variant: ToggleVariant = .Default
+    pub size: ToggleSize = .Default
+    pub disabled: bool = false
+    pub icon: str = ""
+    pub group: GroupPos = .Alone
+    /// Draw only the icon; the label stays the accessible name.
+    pub icon_only: bool = false
+}
+
+/// `<Toggle pressed>`: a two-state button; `bg-accent` while pressed.
+pub fn toggle<Msg>(mut v: ui.View<Msg>, key: str, label: str, pressed: bool, props: ToggleProps, t: Theme, move msg: Msg) {
+    let (h, pad): (f32, f32) = match props.size { ToggleSize.Default => (36.0, 8.0), ToggleSize.Sm => (32.0, 6.0), ToggleSize.Lg => (40.0, 10.0) }
+    let outline = props.variant is .Outline
+    let fg = if pressed { t.accent_foreground } else { t.foreground }
+    let st = v.style(ui.Style {
+        bg: .Some(if pressed { t.accent } else { ui.Color.clear() })
+        hover_bg: .Some(if pressed { t.accent } else if outline { t.accent } else { t.muted })
+        pressed_bg: .Some(t.accent)
+        hover_color: .Some(if outline { t.accent_foreground } else { t.muted_foreground })
+        border_w: if outline { 1.0 } else { 0.0 }
+        border: .Some(t.input)
+        radius: t.radius_md()
+        radii: props.group.radii(t.radius_md())
+        corners: .Rounded
+        pad: ui.Insets.xy(pad, 0.0)
+        opacity: if props.disabled { 0.5 } else { 1.0 }
+        animate: true
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, min_w: h, h: .Fixed { pt: h }, gap: 8.0, align: .Center, justify: .Center }) { mut v =>
+        if props.disabled { let _ = move msg; v.describe(ui.DISABLED, label) } else { v.on_click(move msg) }
+        v.describe_switch(pressed)
+        if props.icon != "" {
+            icon(mut v, "icon", props.icon, 16.0, fg)
+            if props.icon_only { v.describe(0u8, label) } else if label != "" { text(mut v, "label", label, t, 14.0, ui.FACE_MEDIUM, fg) } else { v.describe(0u8, "") }
+        } else {
+            text(mut v, "label", label, t, 14.0, ui.FACE_MEDIUM, fg)
+        }
+    }
+}
+
+/// `<ToggleGroup type="multiple">`: bit `i` of `pressed_mask` says whether item `i` is on.
+/// Items are icons (`symbols`) or text (`labels`, used as accessible names when icons are given).
+/// `outline` joins them into one bordered strip (`variant="outline" spacing={0}`).
+pub fn toggle_group<Msg>(mut v: ui.View<Msg>, key: str, symbols: [str], labels: [str], pressed_mask: u64, outline: bool, t: Theme, pick: u64 -> Msg) {
+    let n = std.num.max(symbols.len(), labels.len())
+    let small = below(v, SM)
+    v.row(key, ui.Box { w: .Hug, gap: if outline { 0.0 } else { 4.0 }, align: .Center }) { mut v =>
+        for i in 0..n {
+            let on = (pressed_mask >> i) & 1 == 1
+            let sym = if i < symbols.len() { symbols[i] } else { "" }
+            let lab = if i < labels.len() { labels[i] } else { "" }
+            v.row_ix(i, ui.Box { w: .Hug }) { mut v =>
+                toggle(mut v, "item", lab, on, ToggleProps {
+                    variant: if outline { .Outline } else { .Default }
+                    icon: sym.clone()
+                    icon_only: small
+                    group: if outline { group_pos(i, n, false) } else { .Alone }
+                }, t, pick(i))
+            }
+        }
+    }
+}

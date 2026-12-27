@@ -1,0 +1,45 @@
+/// Switch: port of `components/ui/switch.tsx`.
+namespace shadcn
+
+@derive(Copy, Eq, Show)
+pub enum SwitchSize { Default, Sm, Lg }
+
+/// `<Switch>`: a `w-8 h-[1.15rem]` pill whose thumb springs across when `checked` flips.
+pub fn switch<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, t: Theme, move msg: Msg) {
+    switch_sized(mut v, key, label, checked, .Default, t, move msg)
+}
+
+/// A switch of `size` with an optional label to its right.
+pub fn switch_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, size: SwitchSize, t: Theme, move msg: Msg) {
+    let (tw, th, thumb, inset): (f32, f32, f32, f32) = match size {
+        .Sm => (24.0, 14.0, 12.0, 1.0)
+        .Default => (32.0, 18.4, 16.0, 1.0)
+        .Lg => (38.0, 22.0, 18.0, 2.0)
+    }
+    let id = v.scope_id().child(key)
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        v.on_click(move msg)
+        v.describe_switch(checked)
+        if label != "" { v.describe(0u8, label) }
+        let track = v.style(ui.Style {
+            bg: .Some(if checked { t.primary } else if t.dark { t.input.scale_alpha(0.8) } else { t.input })
+            corners: .Capsule
+            pad: ui.Insets.xy(inset, 0.0)
+            focus_for: id
+            animate: true
+            shadow_blur: 2.0
+            shadow_dy: 1.0
+            shadow_alpha: if t.dark { 0.0 } else { 0.05 }
+        })
+        let travel = tw - thumb - inset * 2.0
+        let x = v.spring("thumb_x", if checked { travel } else { 0.0 }, ui.motion.SNAP)
+        v.row("track", ui.Box { style: track, w: .Fixed { pt: tw }, h: .Fixed { pt: th }, align: .Center }) { mut v =>
+            v.decorative()
+            v.spacer("lead", .Fixed { pt: std.num.clamp(x, 0.0, travel) }, .Fixed { pt: 1.0 })
+            let thumb_ink = if t.dark { if checked { t.primary_foreground } else { t.foreground } } else { t.background }
+            let th_st = v.style(ui.Style { bg: .Some(thumb_ink), corners: .Circle })
+            v.rect("thumb", ui.Box { style: th_st, w: .Fixed { pt: thumb }, h: .Fixed { pt: thumb } })
+        }
+        if label != "" { text(mut v, "label", label, t, 14.0, ui.FACE_MEDIUM, t.foreground) }
+    }
+}

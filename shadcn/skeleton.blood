@@ -1,0 +1,18 @@
+/// Skeleton: port of `components/ui/skeleton.tsx` (`animate-pulse rounded-md bg-accent`).
+namespace shadcn
+
+/// A placeholder block of `w` x `h`. It pulses on the GPU timeline: no state, no messages.
+pub fn skeleton<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, t: Theme) {
+    skeleton_round(mut v, key, w, h, false, t)
+}
+
+/// A skeleton that is a circle (`rounded-full`) when `round`.
+pub fn skeleton_round<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, round: bool, t: Theme) {
+    let st = v.style(ui.Style {
+        bg: .Some(t.accent)
+        radius: t.radius_md()
+        corners: if round { .Circle } else { .Rounded }
+    })
+    v.rect(key, ui.Box { style: st, w, h })
+    v.decorative()
+}

@@ -1,0 +1,333 @@
+/// Lightweight syntax tokenizer for JSON, HTML/XML, CSS, and HTTP Headers.
+namespace bloodmitm
+
+@derive(Copy, Eq)
+pub enum TokKind {
+    Plain
+    Key
+    Str
+    Num
+    Bool
+    Punct
+    Tag
+    Attr
+    Comment
+    Heading
+}
+
+@derive(Copy, Eq)
+pub enum Lang { Json, Html, Css, Headers, Plain }
+
+pub struct Token {
+    pub kind: TokKind
+    pub text: str
+}
+
+pub struct CodeLine {
+    pub tokens: Vec<Token>
+}
+
+pub struct VisualLine {
+    pub line_num: u64
+    pub tokens: Vec<Token>
+}
+
+pub fn lang_name(l: Lang) -> str {
+    match l {
+        .Json => "JSON"
+        .Html => "HTML"
+        .Css => "CSS"
+        .Headers => "HTTP"
+        .Plain => "TEXT"
+    }
+}
+
+pub fn detect_lang(content_type: str, body: str) -> Lang {
+    let ct = std.text.lower(content_type)
+    if ct.contains("json") { return .Json }
+    if ct.contains("html") || ct.contains("xml") || ct.contains("svg") { return .Html }
+    if ct.contains("css") { return .Css }
+    let t = std.text.trim(body)
+    if t.len() == 0u64 { return .Plain }
+    let b0 = t.byte(0u64)
+    if b0 == 123u8 || b0 == 91u8 { return .Json } // '{' '['
+    if b0 == 60u8 { return .Html } // '<'
+    .Plain
+}
+
+priv fn is_digit(b: u8) -> bool { b >= 48u8 && b <= 57u8 }
+priv fn is_alpha(b: u8) -> bool { (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 95u8 || b == 45u8 }
+
+priv fn tokenize_json_line(line: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let n = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = line.byte(i)
+        if b == 32u8 || b == 9u8 {
+            let s = i
+            while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) { i += 1u64 }
+            out.push(Token { kind: .Plain, text: line[s..i].clone() })
+        } else if b == 34u8 { // '"'
+            let s = i
+            i += 1u64
+            let esc = false
+            while i < n {
+                let c = line.byte(i)
+                i += 1u64
+                if esc { esc = false }
+                else if c == 92u8 { esc = true }
+                else if c == 34u8 { break }
+            }
+            // Look ahead past spaces for ':' -> JSON key!
+            let j = i
+            while j < n && line.byte(j) == 32u8 { j += 1u64 }
+            let k: TokKind = if j < n && line.byte(j) == 58u8 { .Key } else { .Str }
+            out.push(Token { kind: k, text: line[s..i].clone() })
+        } else if is_digit(b) || (b == 45u8 && i + 1u64 < n && is_digit(line.byte(i + 1u64))) {
+            let s = i
+            i += 1u64
+            while i < n {
+                let c = line.byte(i)
+                if is_digit(c) || c == 46u8 || c == 101u8 || c == 69u8 || c == 43u8 || c == 45u8 { i += 1u64 } else { break }
+            }
+            out.push(Token { kind: .Num, text: line[s..i].clone() })
+        } else if is_alpha(b) {
+            let s = i
+            while i < n && is_alpha(line.byte(i)) { i += 1u64 }
+            let word = line[s..i].clone()
+            let k: TokKind = if word == "true" || word == "false" || word == "null" { .Bool } else { .Plain }
+            out.push(Token { kind: k, text: move word })
+        } else {
+            let s = i
+            i += 1u64
+            out.push(Token { kind: .Punct, text: line[s..i].clone() })
+        }
+    }
+    out
+}
+
+priv fn tokenize_html_line(line: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let n = line.len()
+    let i: u64 = 0u64
+    while i < n {
+        let b = line.byte(i)
+        if b == 60u8 { // '<'
+            if i + 3u64 < n && line.byte(i + 1u64) == 33u8 && line.byte(i + 2u64) == 45u8 && line.byte(i + 3u64) == 45u8 {
+                let s = i
+                i += 4u64
+                while i + 2u64 < n {
+                    if line.byte(i) == 45u8 && line.byte(i + 1u64) == 45u8 && line.byte(i + 2u64) == 62u8 {
+                        i += 3u64
+                        break
+                    }
+                    i += 1u64
+                }
+                if i < n && line.byte(i - 1u64) != 62u8 { i = n }
+                out.push(Token { kind: .Comment, text: line[s..i].clone() })
+                continue
+            }
+            // Opening '<' or '</' or '<!'
+            let s = i
+            i += 1u64
+            if i < n && (line.byte(i) == 47u8 || line.byte(i) == 33u8 || line.byte(i) == 63u8) { i += 1u64 }
+            out.push(Token { kind: .Punct, text: line[s..i].clone() })
+            // Tag name
+            let ts = i
+            while i < n && (is_alpha(line.byte(i)) || is_digit(line.byte(i)) || line.byte(i) == 58u8) { i += 1u64 }
+            if i > ts { out.push(Token { kind: .Tag, text: line[ts..i].clone() }) }
+            // Attributes until '>'
+            while i < n {
+                let c = line.byte(i)
+                if c == 62u8 { // '>'
+                    out.push(Token { kind: .Punct, text: ">" })
+                    i += 1u64
+                    break
+                } else if c == 47u8 && i + 1u64 < n && line.byte(i + 1u64) == 62u8 {
+                    out.push(Token { kind: .Punct, text: "/>" })
+                    i += 2u64
+                    break
+                } else if c == 32u8 || c == 9u8 {
+                    let ws = i
+                    while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) { i += 1u64 }
+                    out.push(Token { kind: .Plain, text: line[ws..i].clone() })
+                } else if c == 34u8 || c == 39u8 {
+                    let q = c
+                    let qs = i
+                    i += 1u64
+                    while i < n && line.byte(i) != q { i += 1u64 }
+                    if i < n { i += 1u64 }
+                    out.push(Token { kind: .Str, text: line[qs..i].clone() })
+                } else if c == 61u8 {
+                    out.push(Token { kind: .Punct, text: "=" })
+                    i += 1u64
+                } else {
+                    let as_ = i
+                    while i < n && line.byte(i) != 61u8 && line.byte(i) != 62u8 && line.byte(i) != 32u8 && line.byte(i) != 9u8 && line.byte(i) != 47u8 { i += 1u64 }
+                    if i > as_ { out.push(Token { kind: .Attr, text: line[as_..i].clone() }) } else { i += 1u64 }
+                }
+            }
+        } else {
+            let s = i
+            while i < n && line.byte(i) != 60u8 { i += 1u64 }
+            out.push(Token { kind: .Plain, text: line[s..i].clone() })
+        }
+    }
+    out
+}
+
+priv fn tokenize_css_line(line: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    let n = line.len()
+    let trimmed = std.text.trim(line)
+    if trimmed.starts_with("/*") || trimmed.starts_with("*") {
+        out.push(Token { kind: .Comment, text: line.clone() })
+        return out
+    }
+    let colon = std.text.find(line, ":") catch { _ => 999999u64 }
+    let brace = std.text.find(line, "{") catch { _ => 999999u64 }
+    if colon < n && colon < brace {
+        out.push(Token { kind: .Key, text: line[0..colon].clone() })
+        out.push(Token { kind: .Punct, text: ":" })
+        let rest = line[colon + 1u64..n].clone()
+        out.push(Token { kind: .Str, text: move rest })
+        return out
+    }
+    if brace < n {
+        out.push(Token { kind: .Tag, text: line[0..brace].clone() })
+        out.push(Token { kind: .Punct, text: line[brace..n].clone() })
+        return out
+    }
+    out.push(Token { kind: .Plain, text: line.clone() })
+    out
+}
+
+priv fn tokenize_header_line(line: str, is_first: bool) -> Vec<Token> {
+    let out: Vec<Token> = []
+    if is_first {
+        out.push(Token { kind: .Heading, text: line.clone() })
+        return out
+    }
+    let n = line.len()
+    let colon = std.text.find(line, ":") catch { _ => 999999u64 }
+    if colon < n {
+        out.push(Token { kind: .Key, text: line[0..colon].clone() })
+        out.push(Token { kind: .Punct, text: ":" })
+        out.push(Token { kind: .Str, text: line[colon + 1u64..n].clone() })
+    } else {
+        out.push(Token { kind: .Plain, text: line.clone() })
+    }
+    out
+}
+
+/// Tokenizes formatted text into syntax-highlighted lines (capped at 350 lines for 60 FPS UI).
+pub fn highlight_text(text: str, lang: Lang) -> Vec<CodeLine> {
+    let clean = std.text.replace(text, "\r\n", "\n")
+    let raw_lines = std.text.split(clean, "\n")
+    let out: Vec<CodeLine> = []
+    let max_lines: u64 = 350u64
+    let count = if raw_lines.len() > max_lines { max_lines } else { raw_lines.len() }
+    for i in 0u64..count {
+        let ln = raw_lines[i]
+        let cut = if ln.len() > 1024u64 {
+            let end = ln.floor_char_boundary(1020u64)
+            "${ln[0..end]}..."
+        } else {
+            ln.clone()
+        }
+        let toks = match lang {
+            .Json => tokenize_json_line(cut)
+            .Html => tokenize_html_line(cut)
+            .Css => tokenize_css_line(cut)
+            .Headers => tokenize_header_line(cut, i == 0u64)
+            .Plain => {
+                let p: Vec<Token> = []
+                p.push(Token { kind: .Plain, text: move cut })
+                p
+            }
+        }
+        out.push(CodeLine { tokens: move toks })
+    }
+    if raw_lines.len() > max_lines {
+        let more = raw_lines.len() - max_lines
+        out.push(CodeLine { tokens: [Token { kind: .Comment, text: "... (${more} more lines hidden)" }] })
+    }
+    out
+}
+
+/// Wraps syntax-highlighted lines to at most `max_cols` bytes per visual line (UTF-8 safe),
+/// keeping token colors intact and setting `line_num = 0` on wrapped continuation rows.
+pub fn wrap_code_lines(lines: Vec<CodeLine>, max_cols: u64) -> Vec<VisualLine> {
+    let out: Vec<VisualLine> = []
+    let limit = if max_cols < 20u64 { 20u64 } else { max_cols }
+    let max_vis: u64 = 1200u64
+    let truncated = false
+    for li in 0u64..lines.len() {
+        if out.len() >= max_vis { truncated = true; break }
+        let line = lines[li].clone()
+        let cur: Vec<Token> = []
+        let col: u64 = 0u64
+        let first_row = true
+        for ti in 0u64..line.tokens.len() {
+            if out.len() >= max_vis { truncated = true; break }
+            let tok = line.tokens[ti].clone()
+            let rem = tok.text
+            while rem.len() > 0u64 {
+                if out.len() >= max_vis { truncated = true; break }
+                if col >= limit {
+                    out.push(VisualLine { line_num: if first_row { li + 1u64 } else { 0u64 }, tokens: move cur })
+                    cur = []
+                    col = 0u64
+                    first_row = false
+                }
+                let avail = limit - col
+                if rem.len() <= avail {
+                    let rlen = rem.len()
+                    cur.push(Token { kind: tok.kind, text: move rem })
+                    col += rlen
+                    break
+                }
+                let cut_at = rem.floor_char_boundary(avail)
+                let split_pos = if cut_at == 0u64 {
+                    // Single multi-byte char wider than avail: push full char
+                    let step = 1u64
+                    while step < rem.len() && !rem.is_char_boundary(step) { step += 1u64 }
+                    step
+                } else {
+                    cut_at
+                }
+                let head = rem[0..split_pos].clone()
+                rem = rem[split_pos..rem.len()].clone()
+                let hlen = head.len()
+                cur.push(Token { kind: tok.kind, text: move head })
+                col += hlen
+                if rem.len() > 0u64 {
+                    out.push(VisualLine { line_num: if first_row { li + 1u64 } else { 0u64 }, tokens: move cur })
+                    cur = []
+                    col = 0u64
+                    first_row = false
+                }
+            }
+        }
+        if !truncated {
+            out.push(VisualLine { line_num: if first_row { li + 1u64 } else { 0u64 }, tokens: move cur })
+        }
+    }
+    if truncated {
+        out.push(VisualLine { line_num: 0u64, tokens: [Token { kind: .Comment, text: "... (wrapped output truncated at 1200 lines)" }] })
+    }
+    out
+}
+
+pub fn build_visual_lines(lines: Vec<CodeLine>, wrap: bool, max_cols: u64) -> Vec<VisualLine> {
+    if wrap {
+        wrap_code_lines(lines, max_cols)
+    } else {
+        let out: Vec<VisualLine> = []
+        for i in 0u64..lines.len() {
+            out.push(VisualLine { line_num: i + 1u64, tokens: lines[i].tokens.clone() })
+        }
+        out
+    }
+}

@@ -1,0 +1,22 @@
+/// Popover: port of `components/ui/popover.tsx`.
+namespace shadcn
+
+/// `<Popover open onOpenChange>`: `trigger` plus, when `open`, a `w-72 p-4` panel.
+/// Escape and outside clicks send `on_close`.
+pub fn popover<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, f: Float, on_close: Msg, t: Theme, trigger: |mut ui.View<Msg>| -> (), content: |mut ui.View<Msg>| -> ()) {
+    floating(mut v, key, open, f, on_close, trigger) { mut v =>
+        let st = v.style(popover_surface(t, 16.0))
+        v.col("content", ui.Box { style: st, gap: 16.0 }) { mut v =>
+            v.describe_dialog()
+            content(mut v)
+        }
+    }
+}
+
+/// `<PopoverHeader>` with `<PopoverTitle>` and `<PopoverDescription>`.
+pub fn popover_header<Msg>(mut v: ui.View<Msg>, key: str, title: str, description: str, t: Theme) {
+    v.col(key, ui.Box { gap: 4.0 }) { mut v =>
+        if title != "" { text(mut v, "title", title, t, 14.0, ui.FACE_MEDIUM, t.popover_foreground) }
+        if description != "" { para(mut v, "description", description, t, 14.0, ui.FACE_REGULAR, t.muted_foreground) }
+    }
+}

@@ -1,0 +1,65 @@
+/// Typography: the styles from shadcn's typography page (`docs/components/typography`).
+namespace shadcn
+
+/// `h1`: `scroll-m-20 text-4xl font-extrabold tracking-tight text-balance`.
+pub fn h1<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) { heading(mut v, key, s, t, 36.0, ui.FACE_BOLD) }
+/// `h2`: `border-b pb-2 text-3xl font-semibold tracking-tight`.
+pub fn h2<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        heading(mut v, "text", s, t, 30.0, ui.FACE_SEMIBOLD)
+        separator(mut v, "rule", t)
+    }
+}
+/// `h3`: `text-2xl font-semibold tracking-tight`.
+pub fn h3<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) { heading(mut v, key, s, t, 24.0, ui.FACE_SEMIBOLD) }
+/// `h4`: `text-xl font-semibold tracking-tight`.
+pub fn h4<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) { heading(mut v, key, s, t, 20.0, ui.FACE_SEMIBOLD) }
+
+priv fn heading<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme, size: f32, weight: u8) {
+    let f = t.font(size, weight)
+    let st = v.style(ui.Style { font: f, color: .Some(t.foreground) })
+    v.text_box(key, s, .Fill, .Hug, st)
+    v.describe_heading()
+}
+
+/// `p`: `leading-7`.
+pub fn p<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    let f = ui.Font { line_height: 28.0, ..t.font(16.0, ui.FACE_REGULAR) }
+    let st = v.style(ui.Style { font: f, color: .Some(t.foreground) })
+    v.text_box(key, s, .Fill, .Hug, st)
+}
+/// `lead`: `text-xl text-muted-foreground`.
+pub fn lead<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) { para(mut v, key, s, t, 20.0, ui.FACE_REGULAR, t.muted_foreground) }
+/// `large`: `text-lg font-semibold`.
+pub fn large<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) { para(mut v, key, s, t, 18.0, ui.FACE_SEMIBOLD, t.foreground) }
+/// `small`: `text-sm leading-none font-medium`.
+pub fn small<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) { para(mut v, key, s, t, 14.0, ui.FACE_MEDIUM, t.foreground) }
+/// `muted`: `text-sm text-muted-foreground`.
+pub fn muted<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) { para(mut v, key, s, t, 14.0, ui.FACE_REGULAR, t.muted_foreground) }
+
+/// `blockquote`: `mt-6 border-l-2 pl-6 italic`.
+pub fn blockquote<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    v.row(key, ui.Box { gap: 22.0 }) { mut v =>
+        let bar = v.style(ui.Style { bg: .Some(t.border) })
+        v.rect("bar", ui.Box { style: bar, w: .Fixed { pt: 2.0 }, h: .Fill })
+        para(mut v, "quote", s, t, 16.0, ui.FACE_REGULAR, t.foreground)
+    }
+}
+
+/// `code` (inline): `rounded bg-muted px-[0.3rem] py-[0.2rem] font-mono text-sm font-semibold`.
+pub fn inline_code<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    let st = v.style(ui.Style { bg: .Some(t.muted), radius: 4.0, corners: .Rounded, pad: ui.Insets.xy(5.0, 3.0), font: ui.Font.sized(14.0, ui.FACE_MONO), color: .Some(t.foreground) })
+    v.text_box(key, s, .Hug, .Hug, st)
+}
+
+/// `ul`: `my-6 ml-6 list-disc [&>li]:mt-2`.
+pub fn list<Msg>(mut v: ui.View<Msg>, key: str, items: [str], t: Theme) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        for i in 0..items.len() {
+            v.row_ix(i, ui.Box { gap: 10.0 }) { mut v =>
+                text(mut v, "dot", "•", t, 16.0, ui.FACE_REGULAR, t.foreground)
+                para(mut v, "text", items[i], t, 16.0, ui.FACE_REGULAR, t.foreground)
+            }
+        }
+    }
+}

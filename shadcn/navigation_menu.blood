@@ -1,0 +1,67 @@
+/// NavigationMenu: port of `components/ui/navigation-menu.tsx`.
+namespace shadcn
+
+/// One entry of a [[navigation_menu]]: a trigger with a content panel (`has_content`) or a
+/// plain link.
+pub struct NavItem {
+    pub label: str
+    pub has_content: bool = false
+    /// Content panel width (`md:w-[400px]` is 400).
+    pub width: f32 = 400.0
+}
+
+/// `<NavigationMenu>`: triggers that open content panels (`content(v, i)`) and plain links.
+/// Below `sm` the triggers stack, so every panel can open at full width.
+/// `on_select(i)` is sent for a link; `on_open(i)` toggles the panel of a trigger.
+pub fn navigation_menu<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, items: [NavItem], open: Option<u64>, t: Theme, on_open: u64 -> Msg, on_close: Msg, on_select: u64 -> Msg, content: |mut ui.View<Msg>, u64| -> ()) {
+    if below(v, SM) {
+        v.col(key, ui.Box { w: .Hug, gap: 4.0 }) { mut v =>
+            for i in 0..items.len() { nav_item(mut v, i, items, open, t, on_open, on_close, on_select, content) }
+        }
+    } else {
+        v.row(key, ui.Box { w: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            for i in 0..items.len() { nav_item(mut v, i, items, open, t, on_open, on_close, on_select, content) }
+        }
+    }
+}
+
+priv fn nav_item<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, i: u64, items: [NavItem], open: Option<u64>, t: Theme, on_open: u64 -> Msg, on_close: Msg, on_select: u64 -> Msg, content: |mut ui.View<Msg>, u64| -> ()) {
+    let is_open = open is .Some(o) && o == i
+    v.row_ix(i, ui.Box { w: .Hug }) { mut v =>
+        floating(mut v, "item", is_open, Float { side: .Bottom, align: .Start, offset: 6.0, width: fit_window(v, items[i].width, 82.0) }, on_close, { mut v =>
+            let st = v.style(ui.Style {
+                bg: .Some(if is_open { t.accent.scale_alpha(0.5) } else { t.background })
+                hover_bg: .Some(t.accent)
+                hover_color: .Some(t.accent_foreground)
+                radius: t.radius_md()
+                corners: .Rounded
+                pad: ui.Insets.xy(16.0, 0.0)
+            })
+            v.row("trigger", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 36.0 }, gap: 4.0, align: .Center }) { mut v =>
+                if items[i].has_content {
+                    if is_open { v.on_click(on_close.clone()) } else { v.on_click(on_open(i)) }
+                    v.describe(if is_open { ui.EXPANDED } else { 0u8 }, items[i].label)
+                } else {
+                    v.on_click(on_select(i))
+                }
+                text(mut v, "label", items[i].label, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+                if items[i].has_content {
+                    icon(mut v, "chevron", if is_open { "chevron.up" } else { "chevron.down" }, 12.0, t.foreground)
+                }
+            }
+        }, { mut v =>
+            let st = v.style(popover_surface(t, 8.0))
+            v.col("viewport", ui.Box { style: st, gap: 4.0 }) { mut v => content(mut v, i) }
+        })
+    }
+}
+
+/// `<NavigationMenuLink>`: a `rounded-sm p-2` block with a title and a muted description.
+pub fn navigation_link<Msg>(mut v: ui.View<Msg>, key: str, title: str, description: str, t: Theme, move msg: Msg) {
+    let st = v.style(ui.Style { hover_bg: .Some(t.accent), radius: t.radius_sm(), corners: .Rounded, pad: ui.Insets.all(8.0) })
+    v.col(key, ui.Box { style: st, gap: 4.0 }) { mut v =>
+        v.on_click(move msg)
+        text(mut v, "title", title, t, 14.0, ui.FACE_MEDIUM, t.foreground)
+        if description != "" { para(mut v, "description", description, t, 14.0, ui.FACE_REGULAR, t.muted_foreground) }
+    }
+}

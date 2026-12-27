@@ -1,0 +1,39 @@
+/// Accordion and Collapsible: ports of `accordion.tsx` and `collapsible.tsx`.
+namespace shadcn
+
+/// One `<AccordionItem>`: a `py-4 text-sm font-medium` trigger with a turning chevron, a
+/// `border-b` rule (omit with `last`), and `body` while `open`. `msg` toggles it.
+pub fn accordion_item<Msg>(mut v: ui.View<Msg>, key: str, title: str, open: bool, last: bool, t: Theme, move msg: Msg, body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box {}) { mut v =>
+        let id = v.scope_id().child("trigger")
+        let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 16.0), radius: t.radius_md(), focus_for: id })
+        v.row("trigger", ui.Box { style: st, gap: 16.0, align: .Start }) { mut v =>
+            v.on_click(move msg)
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, title)
+            let tst = v.style(ui.Style { font: t.font(14.0, ui.FACE_MEDIUM), color: .Some(t.foreground) })
+            v.text_box("title", title, .Fill, .Hug, tst)
+            let rot = v.style(ui.Style { rotation: if open { 3.14159265 } else { 0.0 }, animate: true })
+            v.row("chevron", ui.Box { style: rot, w: .Hug }) { mut v => icon(mut v, "icon", "chevron.down", 16.0, t.muted_foreground) }
+        }
+        if open {
+            let cst = v.style(ui.Style { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 }, fade_enter: true, clip_children: true })
+            v.col("content", ui.Box { style: cst, gap: 16.0 }) { mut v =>
+                v.spring_size()
+                body(mut v)
+            }
+        }
+        if !last { separator(mut v, "rule", t) }
+    }
+}
+
+/// `<Collapsible>`: `trigger` always, `content` only while `open`.
+pub fn collapsible<Msg>(mut v: ui.View<Msg>, key: str, open: bool, trigger: |mut ui.View<Msg>| -> (), content: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.describe(if open { ui.EXPANDED } else { 0u8 }, "")
+        trigger(mut v)
+        if open {
+            let st = v.style(ui.Style { fade_enter: true })
+            v.col("content", ui.Box { style: st, gap: 8.0 }) { mut v => content(mut v) }
+        }
+    }
+}

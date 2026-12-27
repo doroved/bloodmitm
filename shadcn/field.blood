@@ -1,0 +1,72 @@
+/// Field: port of `components/ui/field.tsx` (and `form.tsx`'s FormItem pieces).
+namespace shadcn
+
+@derive(Copy, Eq, Show)
+pub enum FieldOrientation { Vertical, Horizontal }
+
+/// `<FieldSet>` with a `<FieldLegend>` and optional description: `flex flex-col gap-6`.
+pub fn field_set<Msg>(mut v: ui.View<Msg>, key: str, legend: str, description: str, t: Theme, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { gap: 24.0 }) { mut v =>
+        if legend != "" || description != "" {
+            v.col("head", ui.Box { gap: 6.0 }) { mut v =>
+                if legend != "" { text(mut v, "legend", legend, t, 16.0, ui.FACE_MEDIUM, t.foreground) }
+                if description != "" { para(mut v, "description", description, t, 14.0, ui.FACE_REGULAR, t.muted_foreground) }
+            }
+        }
+        body(mut v)
+    }
+}
+
+/// `<FieldGroup>`: `flex w-full flex-col gap-7`.
+pub fn field_group<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { gap: 28.0 }) { mut v => body(mut v) }
+}
+
+/// `<Field orientation>`: label, control, description and error stacked (or side by side).
+pub fn field<Msg>(mut v: ui.View<Msg>, key: str, orientation: FieldOrientation, body: (mut ui.View<Msg>) -> ()) {
+    match orientation {
+        FieldOrientation.Vertical => v.col(key, ui.Box { gap: 12.0 }) { mut v => body(mut v) }
+        FieldOrientation.Horizontal => v.row(key, ui.Box { gap: 12.0, align: .Center }) { mut v => body(mut v) }
+    }
+}
+
+/// `<FieldContent>`: `flex flex-1 flex-col gap-1.5`.
+pub fn field_content<Msg>(mut v: ui.View<Msg>, key: str, body: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { gap: 6.0 }) { mut v => body(mut v) }
+}
+
+/// `<FieldLabel>`: a [[label]], red when `invalid`.
+pub fn field_label<Msg>(mut v: ui.View<Msg>, key: str, s: str, invalid: bool, t: Theme) {
+    text(mut v, key, s, t, 14.0, ui.FACE_MEDIUM, if invalid { t.destructive } else { t.foreground })
+}
+
+/// `<FieldDescription>`: `text-sm text-muted-foreground`.
+pub fn field_description<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    para(mut v, key, s, t, 14.0, ui.FACE_REGULAR, t.muted_foreground)
+}
+
+/// `<FieldError>`: `text-sm text-destructive`; draws nothing for an empty message.
+pub fn field_error<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    if s == "" { return }
+    para(mut v, key, s, t, 14.0, ui.FACE_REGULAR, t.destructive)
+}
+
+/// `<FieldSeparator>`: a rule with optional centered text (`"Or continue with"`).
+pub fn field_separator<Msg>(mut v: ui.View<Msg>, key: str, s: str, t: Theme) {
+    v.row(key, ui.Box { h: .Fixed { pt: 20.0 }, gap: 8.0, align: .Center }) { mut v =>
+        v.col("l", ui.Box {}) { mut v => separator(mut v, "rule", t) }
+        if s != "" { text(mut v, "text", s, t, 14.0, ui.FACE_REGULAR, t.muted_foreground) }
+        v.col("r", ui.Box {}) { mut v => separator(mut v, "rule", t) }
+    }
+}
+
+/// `<FormItem>`: `<FormLabel>`, the control, `<FormDescription>` and `<FormMessage>`
+/// (`error`, empty when valid) in a `grid gap-2`.
+pub fn form_item<Msg>(mut v: ui.View<Msg>, key: str, label: str, description: str, error: str, t: Theme, control: (mut ui.View<Msg>) -> ()) {
+    v.col(key, ui.Box { gap: 8.0 }) { mut v =>
+        if label != "" { field_label(mut v, "label", label, error != "", t) }
+        control(mut v)
+        if description != "" { field_description(mut v, "description", description, t) }
+        field_error(mut v, "message", error, t)
+    }
+}

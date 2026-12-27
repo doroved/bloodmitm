@@ -1,0 +1,56 @@
+/// Sonner: port of `components/ui/sonner.tsx` (the `<Toaster>`), on `ui.kit.ToastQueue`.
+///
+/// Keep a `ui.kit.ToastQueue` in your state, `push` toasts onto it, and `tick` it from a timer
+/// message (`cmds.after(std.time.millis(100), .Tick)`). Draw [[toaster]] as the last child of
+/// your root stack.
+namespace shadcn
+
+/// `<Toaster position="bottom-right">`: the queue's toasts stacked in the corner, newest last.
+pub fn toaster<Msg>(mut v: ui.View<Msg>, key: str, items: [ui.kit.ToastItem], t: Theme, on_dismiss: u64 -> Msg) {
+    if items.len() == 0 { return }
+    // Sonner's mobile layout: 16px from the edges, as wide as the window allows.
+    let edge: f32 = if below(v, SM) { 16.0 } else { 24.0 }
+    let width = if below(v, SM) { v.vp().w - 32.0 } else { 356.0 }
+    let layer = v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets.all(edge) })
+    v.col(key, ui.Box { style: layer, w: .Fill, h: .Fill, justify: .End, align: .End }) { mut v =>
+        v.col("stack", ui.Box { w: .Fixed { pt: width }, gap: 14.0 }) { mut v =>
+            for i in 0..items.len() {
+                let it = items[i]
+                let st = v.style(ui.Style {
+                    overlay: true
+                    blocks_input: true
+                    bg: .Some(t.popover)
+                    border_w: 1.0
+                    border: .Some(t.border)
+                    radius: t.radius_md()
+                    corners: .Rounded
+                    pad: ui.Insets.all(16.0)
+                    shadow_blur: 16.0
+                    shadow_dy: 4.0
+                    shadow_alpha: if t.dark { 0.4 } else { 0.1 }
+                    fade_enter: true
+                    fade_exit: true
+                    enter_dy: 16.0
+                    animate: true
+                })
+                v.row_ix(it.id, ui.Box { style: st, gap: 10.0, align: .Center }) { mut v =>
+                    let (sym, ink): (str, ui.Color) = match it.tone {
+                        ui.kit.ToastTone.Info => ("info.circle", t.popover_foreground)
+                        ui.kit.ToastTone.Success => ("checkmark.circle.fill", t.popover_foreground)
+                        ui.kit.ToastTone.Warning => ("exclamationmark.triangle", t.popover_foreground)
+                        ui.kit.ToastTone.Error => ("xmark.circle.fill", t.destructive)
+                    }
+                    icon(mut v, "icon", sym, 16.0, ink)
+                    v.col("text", ui.Box { gap: 2.0 }) { mut v =>
+                        v.describe(0u8, it.title)
+                        text(mut v, "title", it.title, t, 13.0, ui.FACE_MEDIUM, t.popover_foreground)
+                        if it.detail != "" { para(mut v, "detail", it.detail, t, 13.0, ui.FACE_REGULAR, t.muted_foreground) }
+                    }
+                    if it.dismissible {
+                        button(mut v, "close", "Dismiss", ButtonProps { variant: .Ghost, size: .IconXs, icon: "xmark" }, t, on_dismiss(it.id))
+                    }
+                }
+            }
+        }
+    }
+}

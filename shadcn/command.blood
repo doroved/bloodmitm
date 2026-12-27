@@ -1,0 +1,145 @@
+/// Command and Combobox: ports of `components/ui/command.tsx` (cmdk) and `combobox.tsx`.
+namespace shadcn
+
+/// One entry in a [[command]] palette.
+pub struct CommandItem {
+    pub group: str = ""
+    pub label: str
+    pub icon: str = ""
+    pub shortcut: str = ""
+    pub disabled: bool = false
+}
+
+/// ASCII case-insensitive substring test (cmdk's default filter, minus the ranking).
+pub fn matches(hay: str, needle: str) -> bool {
+    let n = needle.len()
+    if n == 0 { return true }
+    let h = hay.len()
+    if n > h { return false }
+    for i in 0..(h - n + 1) {
+        let hit = loop (j: u64 = 0) {
+            if j == n { break true }
+            if lower(hay.byte(i + j)) != lower(needle.byte(j)) { break false }
+            continue(j + 1)
+        }
+        if hit { return true }
+    }
+    false
+}
+
+priv fn lower(b: u8) -> u8 { if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b } }
+
+/// How many items match `query`: clamp your highlight index with it.
+pub fn command_count(query: str, items: [CommandItem]) -> u64 {
+    let n: u64 = 0
+    for i in 0..items.len() { if matches(items[i].label, query) { n += 1 } }
+    n
+}
+
+/// The index into `items` of the `k`-th match, if there is one.
+pub fn command_nth(query: str, items: [CommandItem], k: u64) -> Option<u64> {
+    let seen: u64 = 0
+    for i in 0..items.len() {
+        if matches(items[i].label, query) {
+            if seen == k { return .Some(i) }
+            seen += 1
+        }
+    }
+    .None
+}
+
+/// `<Command>`: a search field over a grouped, filtered list. Up and Down send `on_nav(±1)`,
+/// Enter picks the highlighted match, and `pick(i)` names the chosen item by its index in `items`.
+pub fn command<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, placeholder: str, query: str, items: [CommandItem], highlighted: u64, max_h: f32, t: Theme, on_query: (move str) -> Msg, on_nav: i64 -> Msg, pick: u64 -> Msg) {
+    let count = command_count(query, items)
+    let hl = if count == 0 { 0 } else { std.num.min(highlighted, count - 1) }
+    let st = v.style(ui.Style { bg: .Some(t.popover), color: .Some(t.popover_foreground), radius: t.radius_md(), corners: .Rounded, clip_children: true })
+    v.col(key, ui.Box { style: st }) { mut v =>
+        let row = v.style(ui.Style { pad: ui.Insets.xy(12.0, 0.0) })
+        v.row("input_row", ui.Box { style: row, h: .Fixed { pt: 40.0 }, gap: 8.0, align: .Center }) { mut v =>
+            icon(mut v, "search", "magnifyingglass", 16.0, t.foreground.scale_alpha(0.5))
+            v.stack("input", ui.Box { h: .Fill }) { mut v =>
+                let fst = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(if query.is_empty() { t.muted_foreground } else { t.foreground }), caret_ink: .Some(t.foreground) })
+                v.field("field", placeholder, query, ui.FieldSpec { w: .Fill, h: .Fill, font: .Some(t.font(14.0, ui.FACE_REGULAR)), style: fst }, on_query)
+                v.on_key(.Down, ui.Mods {}, on_nav(1))
+                v.on_key(.Up, ui.Mods {}, on_nav(-1))
+                if command_nth(query, items, hl) is .Some(ix) { v.on_key(.Enter, ui.Mods {}, pick(ix)) }
+            }
+        }
+        separator(mut v, "rule", t)
+        let list = v.style(ui.Style { pad: ui.Insets.all(4.0) })
+        v.scroll("list", ui.Box { style: list, h: .Hug, max_h }) { mut v =>
+            if count == 0 {
+                v.row("empty", ui.Box { h: .Fixed { pt: 72.0 }, align: .Center, justify: .Center }) { mut v =>
+                    text(mut v, "text", "No results found.", t, 14.0, ui.FACE_REGULAR, t.foreground)
+                }
+            }
+            let shown: u64 = 0
+            for i in 0..items.len() {
+                if !matches(items[i].label, query) { continue }
+                let new_group = items[i].group != "" && (shown == 0 || prev_group(query, items, i) != items[i].group)
+                v.col_ix(i, ui.Box {}) { mut v =>
+                    if new_group {
+                        if shown > 0 { menu_separator(mut v, "sep", t) }
+                        let gst = v.style(ui.Style { pad: ui.Insets.xy(8.0, 6.0) })
+                        v.row("heading", ui.Box { style: gst }) { mut v => text(mut v, "text", items[i].group, t, 12.0, ui.FACE_MEDIUM, t.muted_foreground) }
+                    }
+                    menu_item(mut v, "item", items[i].label, ItemProps {
+                        icon: items[i].icon.clone()
+                        shortcut: items[i].shortcut.clone()
+                        disabled: items[i].disabled
+                        highlighted: shown == hl
+                    }, t, pick(i))
+                }
+                shown += 1
+            }
+        }
+    }
+}
+
+priv fn prev_group(query: str, items: [CommandItem], i: u64) -> str {
+    let j = loop (k: u64 = i) {
+        if k == 0 { break items.len() }
+        if matches(items[k - 1].label, query) { break k - 1 }
+        continue(k - 1)
+    }
+    if j < items.len() { items[j].group.clone() } else { "" }
+}
+
+/// `<CommandDialog>`: a [[command]] in a dialog.
+pub fn command_dialog<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, open: bool, placeholder: str, query: str, items: [CommandItem], highlighted: u64, t: Theme, on_close: Msg, on_query: (move str) -> Msg, on_nav: i64 -> Msg, pick: u64 -> Msg) {
+    if !open { return }
+    let width = fit_window(v, 512.0, 32.0)
+    overlay(mut v, key, true, on_close) { mut v =>
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top: 96.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+            let st = v.style(ui.Style { overlay: true, blocks_input: true, border_w: 1.0, border: .Some(t.border), radius: t.radius_lg(), corners: .Rounded, shadow_blur: 24.0, shadow_dy: 8.0, shadow_alpha: if t.dark { 0.5 } else { 0.15 }, clip_children: true, fade_enter: true })
+            v.col("content", ui.Box { style: st, w: .Fixed { pt: width } }) { mut v =>
+                v.describe_dialog()
+                v.key(.Escape, ui.Mods {}, on_close.clone())
+                command(mut v, "command", placeholder, query, items, highlighted, 300.0, t, on_query, on_nav, pick)
+            }
+        }
+    }
+}
+
+/// `<Combobox>`: an outline trigger showing the chosen label (or `placeholder`) that opens a
+/// searchable [[command]] list. `pick(i)` chooses `items[i]`.
+pub fn combobox<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, placeholder: str, items: [CommandItem], selected: Option<u64>, open: bool, query: str, highlighted: u64, width: f32, t: Theme, on_toggle: Msg, on_query: (move str) -> Msg, on_nav: i64 -> Msg, pick: u64 -> Msg) {
+    floating(mut v, key, open, Float { side: .Bottom, align: .Start, offset: 4.0, width }, on_toggle, { mut v =>
+        let shown = if selected is .Some(ix) && ix < items.len() { items[ix].label.clone() } else { placeholder.clone() }
+        let p = button_paint(t, .Outline)
+        let st = v.style(ui.Style { focus_for: v.scope_id().child("trigger"), ..button_style(t, ButtonProps { variant: .Outline }, p, 12.0) })
+        v.row("trigger", ui.Box { style: st, w: .Fixed { pt: width }, h: .Fixed { pt: 36.0 }, gap: 8.0, align: .Center }) { mut v =>
+            v.on_click(on_toggle.clone())
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, shown)
+            let lst = v.style(ui.Style { font: t.font(14.0, ui.FACE_MEDIUM), color: .Some(if selected is .Some(_) { t.foreground } else { t.muted_foreground }) })
+            v.text_box("value", shown, .Fill, .Hug, lst)
+            icon(mut v, "chevrons", "chevron.down", 14.0, t.foreground.scale_alpha(0.5))
+        }
+    }, { mut v =>
+        let st = v.style(popover_surface(t, 0.0))
+        v.col("content", ui.Box { style: st }) { mut v =>
+            command(mut v, "command", "Search...", query, items, highlighted, 300.0, t, on_query, on_nav, pick)
+        }
+    })
+}
