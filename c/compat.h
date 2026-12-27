@@ -11,6 +11,9 @@
 #include <time.h>
 
 #ifdef _WIN32
+  #ifndef _CRT_SECURE_NO_WARNINGS
+  #define _CRT_SECURE_NO_WARNINGS
+  #endif
   #ifndef WIN32_LEAN_AND_MEAN
   #define WIN32_LEAN_AND_MEAN
   #endif
@@ -23,6 +26,7 @@
 
   typedef intptr_t ssize_t;
   #define SHUT_RDWR SD_BOTH
+  #define getpid() ((int)GetCurrentProcessId())
   #define strcasecmp _stricmp
   #define strncasecmp _strnicmp
   #ifndef strdup
