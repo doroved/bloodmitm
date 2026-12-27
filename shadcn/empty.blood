@@ -18,7 +18,25 @@ pub fn empty<Msg>(mut v: ui.View<Msg>, key: str, symbol: str, title: str, descri
             if symbol != "" {
                 let media = v.style(ui.Style { bg: .Some(t.muted), radius: t.radius_lg(), corners: .Rounded })
                 v.row("media", ui.Box { style: media, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }) { mut v =>
-                    icon(mut v, "icon", symbol, 24.0, t.foreground)
+                    if symbol == "⇄" {
+                        v.canvas("ic_swap", ui.Size { w: 20.0, h: 20.0 }, |mut c, _| {
+                            let pen = ui.canvas.StrokeStyle { width: 1.7, ink: t.foreground }
+                            c.line(ui.canvas.Pt.new(4.0, 7.0), ui.canvas.Pt.new(16.0, 7.0), pen)
+                            c.line(ui.canvas.Pt.new(12.5, 4.0), ui.canvas.Pt.new(16.0, 7.0), pen)
+                            c.line(ui.canvas.Pt.new(12.5, 10.0), ui.canvas.Pt.new(16.0, 7.0), pen)
+                            c.line(ui.canvas.Pt.new(16.0, 13.5), ui.canvas.Pt.new(4.0, 13.5), pen)
+                            c.line(ui.canvas.Pt.new(7.5, 10.5), ui.canvas.Pt.new(4.0, 13.5), pen)
+                            c.line(ui.canvas.Pt.new(7.5, 16.5), ui.canvas.Pt.new(4.0, 13.5), pen)
+                        })
+                    } else if symbol == "◎" {
+                        v.canvas("ic_target", ui.Size { w: 20.0, h: 20.0 }, |mut c, _| {
+                            let pen = ui.canvas.StrokeStyle { width: 1.6, ink: t.foreground }
+                            ui.canvas.Ctx.ring(mut c, ui.canvas.Pt.new(10.0, 10.0), 7.0, 0.0, 6.2831855, 1.0, pen)
+                            ui.canvas.Ctx.ring(mut c, ui.canvas.Pt.new(10.0, 10.0), 3.0, 0.0, 6.2831855, 1.0, pen)
+                        })
+                    } else {
+                        icon(mut v, "icon", symbol, 24.0, t.foreground)
+                    }
                 }
             }
             let title_st = v.style(ui.Style { font: ui.Font.aligned(18.0, t.face(ui.FACE_MEDIUM), .Center), color: .Some(t.foreground) })

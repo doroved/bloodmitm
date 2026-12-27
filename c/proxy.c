@@ -217,6 +217,7 @@ static void find_client_proc(uint16_t client_port, uint16_t proxy_port, ProcInfo
                         const char *base = strrchr(path, '\\');
                         snprintf(out->name, sizeof(out->name), "%s", base ? base + 1 : path);
                         out->kind = classify_proc(out->name, path);
+                        out->icon_id = bp_icon_for_path(path);
                     }
                     CloseHandle(hp);
                 }

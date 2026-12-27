@@ -793,6 +793,71 @@ priv fn draw_wrap_button(mut v: ui.View<Msg>, active: bool, t: shadcn.Theme) {
     }
 }
 
+priv fn draw_logo_vector(mut v: ui.View<Msg>, dark: bool) {
+    let red = ui.Color.srgb(232, 34, 58, 1.0)
+    let ink = if dark { ui.Color.srgb(245, 245, 248, 1.0) } else { ui.Color.srgb(20, 20, 26, 1.0) }
+    v.canvas("logo_vec", ui.Size { w: 170.0, h: 28.0 }, |mut c, _| {
+        let pr = ui.canvas.StrokeStyle { width: 2.3, ink: red }
+        let pw = ui.canvas.StrokeStyle { width: 2.3, ink: ink }
+        // B (x: 4..18)
+        c.line(ui.canvas.Pt.new(5.0, 7.0), ui.canvas.Pt.new(5.0, 21.0), pr)
+        c.line(ui.canvas.Pt.new(5.0, 7.0), ui.canvas.Pt.new(14.5, 7.0), pr)
+        c.line(ui.canvas.Pt.new(14.5, 7.0), ui.canvas.Pt.new(16.5, 9.0), pr)
+        c.line(ui.canvas.Pt.new(16.5, 9.0), ui.canvas.Pt.new(16.5, 11.8), pr)
+        c.line(ui.canvas.Pt.new(16.5, 11.8), ui.canvas.Pt.new(14.5, 13.6), pr)
+        c.line(ui.canvas.Pt.new(5.0, 13.6), ui.canvas.Pt.new(15.0, 13.6), pr)
+        c.line(ui.canvas.Pt.new(15.0, 13.6), ui.canvas.Pt.new(17.0, 15.5), pr)
+        c.line(ui.canvas.Pt.new(17.0, 15.5), ui.canvas.Pt.new(17.0, 19.0), pr)
+        c.line(ui.canvas.Pt.new(17.0, 19.0), ui.canvas.Pt.new(14.5, 21.0), pr)
+        c.line(ui.canvas.Pt.new(5.0, 21.0), ui.canvas.Pt.new(14.5, 21.0), pr)
+        // L (x: 22..34)
+        c.line(ui.canvas.Pt.new(23.0, 7.0), ui.canvas.Pt.new(23.0, 21.0), pr)
+        c.line(ui.canvas.Pt.new(23.0, 21.0), ui.canvas.Pt.new(34.0, 21.0), pr)
+        // O (x: 39..52)
+        c.line(ui.canvas.Pt.new(41.5, 7.0), ui.canvas.Pt.new(49.5, 7.0), pr)
+        c.line(ui.canvas.Pt.new(49.5, 7.0), ui.canvas.Pt.new(52.0, 9.5), pr)
+        c.line(ui.canvas.Pt.new(52.0, 9.5), ui.canvas.Pt.new(52.0, 18.5), pr)
+        c.line(ui.canvas.Pt.new(52.0, 18.5), ui.canvas.Pt.new(49.5, 21.0), pr)
+        c.line(ui.canvas.Pt.new(49.5, 21.0), ui.canvas.Pt.new(41.5, 21.0), pr)
+        c.line(ui.canvas.Pt.new(41.5, 21.0), ui.canvas.Pt.new(39.0, 18.5), pr)
+        c.line(ui.canvas.Pt.new(39.0, 18.5), ui.canvas.Pt.new(39.0, 9.5), pr)
+        c.line(ui.canvas.Pt.new(39.0, 9.5), ui.canvas.Pt.new(41.5, 7.0), pr)
+        // O (x: 57..70)
+        c.line(ui.canvas.Pt.new(59.5, 7.0), ui.canvas.Pt.new(67.5, 7.0), pr)
+        c.line(ui.canvas.Pt.new(67.5, 7.0), ui.canvas.Pt.new(70.0, 9.5), pr)
+        c.line(ui.canvas.Pt.new(70.0, 9.5), ui.canvas.Pt.new(70.0, 18.5), pr)
+        c.line(ui.canvas.Pt.new(70.0, 18.5), ui.canvas.Pt.new(67.5, 21.0), pr)
+        c.line(ui.canvas.Pt.new(67.5, 21.0), ui.canvas.Pt.new(59.5, 21.0), pr)
+        c.line(ui.canvas.Pt.new(59.5, 21.0), ui.canvas.Pt.new(57.0, 18.5), pr)
+        c.line(ui.canvas.Pt.new(57.0, 18.5), ui.canvas.Pt.new(57.0, 9.5), pr)
+        c.line(ui.canvas.Pt.new(57.0, 9.5), ui.canvas.Pt.new(59.5, 7.0), pr)
+        // D (x: 75..88)
+        c.line(ui.canvas.Pt.new(76.0, 7.0), ui.canvas.Pt.new(76.0, 21.0), pr)
+        c.line(ui.canvas.Pt.new(76.0, 7.0), ui.canvas.Pt.new(85.0, 7.0), pr)
+        c.line(ui.canvas.Pt.new(85.0, 7.0), ui.canvas.Pt.new(88.0, 10.0), pr)
+        c.line(ui.canvas.Pt.new(88.0, 10.0), ui.canvas.Pt.new(88.0, 18.0), pr)
+        c.line(ui.canvas.Pt.new(88.0, 18.0), ui.canvas.Pt.new(85.0, 21.0), pr)
+        c.line(ui.canvas.Pt.new(76.0, 21.0), ui.canvas.Pt.new(85.0, 21.0), pr)
+        // M (x: 97..113)
+        c.line(ui.canvas.Pt.new(98.0, 21.0), ui.canvas.Pt.new(98.0, 7.0), pw)
+        c.line(ui.canvas.Pt.new(98.0, 7.0), ui.canvas.Pt.new(111.0, 7.0), pw)
+        c.line(ui.canvas.Pt.new(111.0, 7.0), ui.canvas.Pt.new(113.0, 9.0), pw)
+        c.line(ui.canvas.Pt.new(113.0, 9.0), ui.canvas.Pt.new(113.0, 21.0), pw)
+        c.line(ui.canvas.Pt.new(105.5, 7.0), ui.canvas.Pt.new(105.5, 21.0), pw)
+        // I (x: 119)
+        c.line(ui.canvas.Pt.new(120.0, 7.0), ui.canvas.Pt.new(120.0, 21.0), pw)
+        // T (x: 126..138)
+        c.line(ui.canvas.Pt.new(126.0, 7.0), ui.canvas.Pt.new(138.0, 7.0), pw)
+        c.line(ui.canvas.Pt.new(132.0, 7.0), ui.canvas.Pt.new(132.0, 21.0), pw)
+        // M (x: 144..160)
+        c.line(ui.canvas.Pt.new(145.0, 21.0), ui.canvas.Pt.new(145.0, 7.0), pw)
+        c.line(ui.canvas.Pt.new(145.0, 7.0), ui.canvas.Pt.new(158.0, 7.0), pw)
+        c.line(ui.canvas.Pt.new(158.0, 7.0), ui.canvas.Pt.new(160.0, 9.0), pw)
+        c.line(ui.canvas.Pt.new(160.0, 9.0), ui.canvas.Pt.new(160.0, 21.0), pw)
+        c.line(ui.canvas.Pt.new(152.5, 7.0), ui.canvas.Pt.new(152.5, 21.0), pw)
+    })
+}
+
 pub fn draw(s: State, mut v: ui.View<Msg>) {
     let t = shadcn.theme(.Blood, s.dark)
     let l = tr(s.lang)
@@ -823,7 +888,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 if !logo_id.is_none() {
                     v.image("logo", ui.Size { w: 170.0, h: 28.0 }, logo_id)
                 } else {
-                    v.text("brand", "BloodMITM", t_title)
+                    draw_logo_vector(mut v, s.dark)
                 }
 
                 v.space()
@@ -1814,7 +1879,7 @@ pub fn main() -> u8 {
         load_prefs_into(mut state)
         let w: f32 = 1240.0
         let h: f32 = 740.0
-        let sh = ui.Window.open(w, h, "BloodMITM", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: true })
+        let sh = ui.Window.open(w, h, "BloodMITM", ui.tokens.Theme.Dark, ui.SurfaceMode.Standard { unified_toolbar: std.os.macos() })
         if !sh.is_open() {
             Proxy.stop()
             return 2u8
