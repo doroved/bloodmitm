@@ -257,3 +257,5 @@ uint32_t bp_system_lang(void) {
         return 0;
     }
 }
+
+void bp_style_win_titlebar(uint32_t dark) { (void)dark; }

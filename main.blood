@@ -28,6 +28,7 @@ extern service Proxy {
     fn icon_rgba(icon_id: u32, mut out: [u8]) -> i64 = "bp_icon_rgba"
     fn logo_rgba(dark: u32, mut out: [u8]) -> i64 = "bp_logo_rgba"
     fn system_lang() -> u32 = "bp_system_lang"
+    fn style_win_titlebar(dark: u32) = "bp_style_win_titlebar"
     fn upd_status() -> u32 = "bp_upd_status"
     fn upd_check() -> u32 = "bp_upd_check"
     fn upd_install() -> u32 = "bp_upd_install"
@@ -882,8 +883,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 v.on_input { move _e => .Send(Msg.StartPoll) }
             }
 
-            // ── Clean, Spacious Top Bar (54pt = exact 27pt center matching macOS unified traffic lights) ──
-            v.row("topbar", ui.Box { h: .Fixed(54.0), align: .Center, gap: 10.0, style: bar_st }) { mut v =>
+            // ── Clean, Spacious Top Bar (54pt on macOS matching unified traffic lights; 46pt on Win/Linux) ──
+            let bar_h: f32 = if std.os.macos() { 54.0 } else { 46.0 }
+            v.row("topbar", ui.Box { h: .Fixed(bar_h), align: .Center, gap: 10.0, style: bar_st }) { mut v =>
                 let logo_id = if s.dark { s.logo_dark } else { s.logo_light }
                 if !logo_id.is_none() {
                     v.image("logo", ui.Size { w: 170.0, h: 28.0 }, logo_id)
@@ -1516,6 +1518,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .ToggleTheme => {
             s.dark = !s.dark
+            Proxy.style_win_titlebar(if s.dark { 1u32 } else { 0u32 })
             save_prefs(s)
         }
         .SetLang(nl) => {
@@ -1885,6 +1888,7 @@ pub fn main() -> u8 {
             return 2u8
         }
         let _ = sh.set_min_size(860.0, 520.0)
+        Proxy.style_win_titlebar(if state.dark { 1u32 } else { 0u32 })
         // Upload 2x Retina BloodMITM logos in Audiowide (dark & light variants)
         let logo_buf = std.bytes.Bytes.zeroed(76160u64) // 340 * 56 * 4
         if Proxy.logo_rgba(1u32, mut logo_buf) == 76160i64 {
@@ -1920,7 +1924,8 @@ pub fn main() -> u8 {
                     }
                     upload_pending_icons(mut state, mut sh)
                     draw(state, mut scene.draft)
-                    let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut scene, 16u64)
+                    let wait_ms: u64 = if state.scroll_fade > 0u64 || state.code_fade > 0u64 || state.sb_dragging { 16u64 } else { 250u64 }
+                    let (next_d, next_p) = ui.engine.RunDriver.after_draw(move drv, mut sh, mut scene, wait_ms)
                     drv = move next_d
                     pump = move next_p
                 }

@@ -1,7 +1,8 @@
-// Cross-platform icon / logo / locale support for Windows & Linux
+// Cross-platform icon / logo / locale / Windows DWM titlebar support for Windows & Linux
 // (macOS uses c/icon_mac.m with AppKit/CoreGraphics).
 
 #include "compat.h"
+#include "logo_data.h"
 
 #ifdef _WIN32
 #include <shellapi.h>
@@ -19,14 +20,19 @@ static WinIconEntry g_wicons[BM_MAX_ICONS];
 static uint32_t g_wicon_count = 0;
 
 static bool extract_win_icon_rgba(const char *path, uint8_t out_rgba[BM_ICON_BYTES]) {
-    SHFILEINFOA sfi;
-    memset(&sfi, 0, sizeof(sfi));
-    if (!SHGetFileInfoA(path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) || !sfi.hIcon) {
-        return false;
+    HICON hIcon = NULL;
+    // PrivateExtractIconsA extracts high-res 32-bit ARGB icons (48x48/64x64) cleanly downsampled to 40x40
+    if (PrivateExtractIconsA(path, 0, BM_ICON_SZ, BM_ICON_SZ, &hIcon, NULL, 1, 0) == 0 || !hIcon) {
+        SHFILEINFOA sfi;
+        memset(&sfi, 0, sizeof(sfi));
+        if (!SHGetFileInfoA(path, 0, &sfi, sizeof(sfi), SHGFI_ICON | SHGFI_LARGEICON) || !sfi.hIcon) {
+            return false;
+        }
+        hIcon = sfi.hIcon;
     }
 
     HDC hdc = CreateCompatibleDC(NULL);
-    if (!hdc) { DestroyIcon(sfi.hIcon); return false; }
+    if (!hdc) { DestroyIcon(hIcon); return false; }
 
     BITMAPINFO bmi;
     memset(&bmi, 0, sizeof(bmi));
@@ -42,13 +48,14 @@ static bool extract_win_icon_rgba(const char *path, uint8_t out_rgba[BM_ICON_BYT
     if (!hbm || !bits) {
         if (hbm) DeleteObject(hbm);
         DeleteDC(hdc);
-        DestroyIcon(sfi.hIcon);
+        DestroyIcon(hIcon);
         return false;
     }
 
     HGDIOBJ old = SelectObject(hdc, hbm);
+    SetStretchBltMode(hdc, HALFTONE);
     memset(bits, 0, BM_ICON_BYTES);
-    DrawIconEx(hdc, 0, 0, sfi.hIcon, BM_ICON_SZ, BM_ICON_SZ, 0, NULL, DI_NORMAL);
+    DrawIconEx(hdc, 0, 0, hIcon, BM_ICON_SZ, BM_ICON_SZ, 0, NULL, DI_NORMAL);
 
     const uint8_t *src = (const uint8_t *)bits;
     bool has_alpha = false;
@@ -70,7 +77,7 @@ static bool extract_win_icon_rgba(const char *path, uint8_t out_rgba[BM_ICON_BYT
     SelectObject(hdc, old);
     DeleteObject(hbm);
     DeleteDC(hdc);
-    DestroyIcon(sfi.hIcon);
+    DestroyIcon(hIcon);
     return true;
 }
 
@@ -108,16 +115,64 @@ int64_t bp_icon_rgba(uint32_t icon_id, uint8_t *out, uint64_t cap) {
     pthread_mutex_unlock(&g_wicon_mu);
     return ret;
 }
+
+typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
+
+static BOOL CALLBACK bm_style_enum_cb(HWND hwnd, LPARAM lparam) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId()) return TRUE;
+    if (GetWindow(hwnd, GW_OWNER) != NULL) return TRUE;
+    HMODULE dwm = LoadLibraryA("dwmapi.dll");
+    if (!dwm) return FALSE;
+    DwmSetWindowAttributeFn fn = (DwmSetWindowAttributeFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (fn) {
+        uint32_t dark = (uint32_t)lparam;
+        BOOL use_dark = dark ? TRUE : FALSE;
+        // COLORREF is 0x00BBGGRR: dark card #141416 -> 0x00161414; light #FFFFFF -> 0x00FFFFFF
+        DWORD cap_col = dark ? 0x00161414u : 0x00FFFFFFu;
+        fn(hwnd, 20, &use_dark, sizeof(use_dark)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+        fn(hwnd, 35, &cap_col, sizeof(cap_col));   // DWMWA_CAPTION_COLOR
+        fn(hwnd, 36, &cap_col, sizeof(cap_col));   // DWMWA_TEXT_COLOR (hide redundant title text)
+    }
+    FreeLibrary(dwm);
+    return TRUE;
+}
+
+void bp_style_win_titlebar(uint32_t dark) {
+    EnumWindows(bm_style_enum_cb, (LPARAM)dark);
+}
 #else
 uint32_t bp_icon_for_path(const char *path) { (void)path; return 0; }
 int64_t bp_icon_rgba(uint32_t icon_id, uint8_t *out, uint64_t cap) {
     (void)icon_id; (void)out; (void)cap; return 0;
 }
+void bp_style_win_titlebar(uint32_t dark) { (void)dark; }
 #endif
 
+// Decodes the baked 340x56 2x Retina CoreGraphics BloodMITM logo (pixel-identical to macOS)
 int64_t bp_logo_rgba(uint32_t dark, uint8_t *out, uint64_t cap) {
-    (void)dark; (void)out; (void)cap;
-    return 0; // Cross-platform vector logo drawn in main.blood via v.canvas
+    const uint64_t need = 340u * 56u * 4u;
+    if (!out || cap < need) return 0;
+    const uint32_t *rle = dark ? BM_LOGO_DARK_RLE : BM_LOGO_LIGHT_RLE;
+    const size_t n = dark ? (sizeof(BM_LOGO_DARK_RLE) / sizeof(BM_LOGO_DARK_RLE[0]))
+                          : (sizeof(BM_LOGO_LIGHT_RLE) / sizeof(BM_LOGO_LIGHT_RLE[0]));
+    uint64_t pos = 0;
+    for (size_t i = 0; i + 1 < n && pos < need; i += 2) {
+        uint32_t run = rle[i];
+        uint32_t px = rle[i + 1];
+        uint8_t r = (uint8_t)(px & 0xFFu);
+        uint8_t g = (uint8_t)((px >> 8) & 0xFFu);
+        uint8_t b = (uint8_t)((px >> 16) & 0xFFu);
+        uint8_t a = (uint8_t)((px >> 24) & 0xFFu);
+        for (uint32_t k = 0; k < run && pos + 4 <= need; k++) {
+            out[pos++] = r;
+            out[pos++] = g;
+            out[pos++] = b;
+            out[pos++] = a;
+        }
+    }
+    return (int64_t)need;
 }
 
 // 1 = Russian, 0 = English (fallback)
