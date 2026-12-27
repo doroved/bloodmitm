@@ -29,10 +29,6 @@ extern service Proxy {
     fn logo_rgba(dark: u32, mut out: [u8]) -> i64 = "bp_logo_rgba"
     fn system_lang() -> u32 = "bp_system_lang"
     fn style_win_titlebar(dark: u32) = "bp_style_win_titlebar"
-    fn upd_status() -> u32 = "bp_upd_status"
-    fn upd_check() -> u32 = "bp_upd_check"
-    fn upd_install() -> u32 = "bp_upd_install"
-    fn upd_info(field: u32, mut out: [u8]) -> i64 = "bp_upd_info"
 }
 
 const F_METHOD: u32 = 0u32
@@ -80,14 +76,6 @@ priv fn read_net_service() -> str needs { Proxy } {
     if n <= 0i64 { return "Wi-Fi" }
     buf.truncate(n.to_u64())
     buf.to_str() ?? "Wi-Fi"
-}
-
-priv fn read_upd_info(field: u32) -> str needs { Proxy } {
-    let buf = std.bytes.Bytes.zeroed(256u64)
-    let n = Proxy.upd_info(field, mut buf)
-    if n <= 0i64 { return "" }
-    buf.truncate(n.to_u64())
-    buf.to_str() ?? ""
 }
 
 pub struct Entry {
@@ -182,8 +170,12 @@ pub struct State {
     ca_status: u32 = 0u32
     sys_status: u32 = 0u32
     upd_status: u32 = 0u32
+    upd_want: u32 = 0u32
     upd_cur: str = "0.1.0"
     upd_latest: str = ""
+    upd_tar_url: str = ""
+    upd_sha_url: str = ""
+    upd_sig_url: str = ""
     upd_err: str = ""
     net_service: str = "Wi-Fi"
     ticks: u64 = 0u64
@@ -323,15 +315,81 @@ priv fn filtered_count(s: State) -> u64 {
     s.vis_idx.len()
 }
 
+priv fn step_updater(mut s: State, move cur_child: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Process, UpdDarwinSys } {
+    match move cur_child {
+        .Some(child) => {
+            let exited = try child.try_wait()
+            if exited is .Ok(.Some(_)) {
+                let out_res = try child.close()
+                match out_res {
+                    .Ok(out) => {
+                        let decoded = try std.json.decode<UpdWorkerOut>(out.stdout.trim())
+                        match decoded {
+                            .Ok(info) => {
+                                s.upd_status = info.status
+                                if !info.latest.is_empty() { s.upd_latest = info.latest }
+                                if !info.tar_url.is_empty() { s.upd_tar_url = info.tar_url }
+                                if !info.sha_url.is_empty() { s.upd_sha_url = info.sha_url }
+                                if !info.sig_url.is_empty() { s.upd_sig_url = info.sig_url }
+                                if !info.err.is_empty() { s.upd_err = info.err }
+                            },
+                            .Err(_) => {
+                                s.upd_status = UPD_ERROR
+                                s.upd_err = "Invalid updater worker output"
+                            },
+                        }
+                    },
+                    .Err(_) => {
+                        s.upd_status = UPD_ERROR
+                        s.upd_err = "Updater worker failed"
+                    },
+                }
+                return .None
+            }
+            return .Some(move child)
+        },
+        .None => {},
+    }
+
+    if s.upd_want == 1u32 {
+        s.upd_want = 0u32
+        let spawned = upd_spawn_worker(["--internal-update-check"])
+        match move spawned {
+            .Some(ch) => {
+                s.upd_status = UPD_CHECKING
+                return .Some(move ch)
+            },
+            .None => {
+                s.upd_status = UPD_ERROR
+                s.upd_err = "Failed to launch update checker"
+            },
+        }
+    } else if s.upd_want == 2u32 {
+        s.upd_want = 0u32
+        let args: Vec<str> = [
+            "--internal-update-install",
+            s.upd_tar_url.clone(),
+            s.upd_sha_url.clone(),
+            s.upd_sig_url.clone(),
+        ]
+        let spawned = upd_spawn_worker(move args)
+        match move spawned {
+            .Some(ch) => {
+                s.upd_status = UPD_DOWNLOADING
+                return .Some(move ch)
+            },
+            .None => {
+                s.upd_status = UPD_ERROR
+                s.upd_err = "Failed to launch update installer"
+            },
+        }
+    }
+    .None
+}
+
 priv fn sync_entries(mut s: State) needs { Proxy } {
     s.ca_status = Proxy.ca_status()
     s.sys_status = Proxy.sys_proxy_status()
-    let us = Proxy.upd_status()
-    if us != s.upd_status {
-        s.upd_status = us
-        if us == 3u32 { s.upd_latest = read_upd_info(1u32) }
-        else if us == 6u32 { s.upd_err = read_upd_info(2u32) }
-    }
     if s.paused { return }
     let seq: u64 = Proxy.seq()
     if seq == s.last_seq { return }
@@ -1743,18 +1801,22 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             rebuild_vis_idx(mut s)
         }
         .CheckUpdate => {
-            let _ = Proxy.upd_check()
-            s.upd_status = Proxy.upd_status()
-            s.upd_err = ""
+            if s.upd_status != UPD_CHECKING && s.upd_status != UPD_DOWNLOADING && s.upd_status != UPD_RESTARTING {
+                s.upd_err = ""
+                s.upd_status = UPD_CHECKING
+                s.upd_want = 1u32
+            }
             if !s.polling {
                 s.polling = true
                 cmds.after(std.time.millis(150), Msg.Tick)
             }
         }
         .InstallUpdate => {
-            let _ = Proxy.upd_install()
-            s.upd_status = Proxy.upd_status()
-            s.upd_err = ""
+            if s.upd_status == UPD_AVAILABLE {
+                s.upd_err = ""
+                s.upd_status = UPD_DOWNLOADING
+                s.upd_want = 2u32
+            }
             if !s.polling {
                 s.polling = true
                 cmds.after(std.time.millis(150), Msg.Tick)
@@ -1837,8 +1899,14 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
 }
 
 pub fn main() -> u8 {
-    provide { Proxy, ui.WindowHost, std.sys.Host } {
+    provide { Proxy, ui.WindowHost, std.sys.Host, UpdDarwinSys } {
         let args = std.os.args()
+        if args.len() > 0 && args[0] == "--internal-update-check" {
+            return upd_run_check_worker()
+        }
+        if args.len() >= 4 && args[0] == "--internal-update-install" {
+            return upd_run_install_worker(args[1], args[2], args[3])
+        }
         let saved_port = load_saved_port()
         let port: u32 = if saved_port > 0u32 { saved_port } else { 8888u32 }
         let headless: bool = false
@@ -1892,7 +1960,7 @@ pub fn main() -> u8 {
             show_ca: false
             ca_status: Proxy.ca_status()
             sys_status: Proxy.sys_proxy_status()
-            upd_cur: read_upd_info(0u32)
+            upd_cur: BM_VERSION
             net_service: read_net_service()
             ca_path: ca
         }
@@ -1918,11 +1986,16 @@ pub fn main() -> u8 {
         let scene = ui.Scene.new<Msg>(w, h)
         let (drv, pump) = ui.engine.RunDriver.begin(mut sh, mut scene, 16u64)
         let done = false
-        defer { if !done { drv.abort(mut scene) } }
+        let upd_child: Option<std.sys.IoChild> = .None
+        defer {
+            if !done { drv.abort(mut scene) }
+            if move upd_child is .Some(c) { c.abort() }
+        }
         loop {
             match move pump {
                 .Done => break
                 .Draw => {
+                    upd_child = step_updater(mut state, move upd_child)
                     if state.upd_status == 5u32 { break }
                     let foc = !scene.focused().is_none()
                     if foc != state.has_focus {
