@@ -27,6 +27,9 @@
   typedef intptr_t ssize_t;
   #define SHUT_RDWR SD_BOTH
   #define getpid() ((int)GetCurrentProcessId())
+  #ifndef S_ISDIR
+  #define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+  #endif
   #define strcasecmp _stricmp
   #define strncasecmp _strnicmp
   #ifndef strdup
