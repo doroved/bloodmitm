@@ -80,11 +80,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $ossl = "C:\Program Files\OpenSSL-Win64"
-          if (-not (Test-Path "$ossl\include\openssl\ssl.h")) {
+          $candidates = @("C:\Program Files\OpenSSL", "C:\Program Files\OpenSSL-Win64")
+          $ossl = $candidates | Where-Object { Test-Path "$_\include\openssl\ssl.h" } | Select-Object -First 1
+          if (-not $ossl) {
             choco install openssl --no-progress -y
+            $ossl = $candidates | Where-Object { Test-Path "$_\include\openssl\ssl.h" } | Select-Object -First 1
           }
-          New-Item -ItemType Directory -Force -Path "vendor\openssl\include", "vendor\openssl\lib" | Out-Null
+          if (-not $ossl) { throw "Could not find OpenSSL installation" }
+          Write-Host "Using OpenSSL at $ossl"
+          New-Item -ItemType Directory -Force -Path "vendor\openssl\include", "vendor\openssl\lib", "vendor\openssl\bin" | Out-Null
           Copy-Item -Recurse -Force "$ossl\include\*" "vendor\openssl\include\"
           $libCandidates = @(
             "$ossl\lib\VC\x64\MD",
@@ -95,11 +99,13 @@ jobs:
           if (-not $libDir) { throw "Could not locate libssl.lib under $ossl" }
           Copy-Item -Force "$libDir\libssl.lib" "vendor\openssl\lib\"
           Copy-Item -Force "$libDir\libcrypto.lib" "vendor\openssl\lib\"
+          Get-ChildItem -Path "$ossl\bin" -Filter "lib*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "vendor\openssl\bin\" -Force
 
       # ── Build & Package ───────────────────────────────────────────────────
       - name: Build & Package (macOS)
         if: runner.os == 'macOS'
         run: |
+          blood pkg fetch
           blood build --release -o BloodMITM
           mkdir -p BloodMITM.app/Contents/MacOS BloodMITM.app/Contents/Resources
           cp BloodMITM BloodMITM.app/Contents/MacOS/BloodMITM
@@ -128,6 +134,7 @@ jobs:
       - name: Build & Package (Linux)
         if: runner.os == 'Linux'
         run: |
+          blood pkg fetch
           blood build --release -o BloodMITM
           mkdir -p dist
           tar -czf dist/BloodMITM-linux-x86_64.tar.gz BloodMITM
@@ -138,9 +145,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          blood pkg fetch
           blood build --release -o BloodMITM.exe
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path BloodMITM.exe -DestinationPath dist\BloodMITM-windows-x86_64.zip -Force
+          New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
+          Copy-Item -Force BloodMITM.exe stage\
+          Get-ChildItem -Path "vendor\openssl\bin" -Filter "*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination stage\ -Force
+          Compress-Archive -Path stage\* -DestinationPath dist\BloodMITM-windows-x86_64.zip -Force
           $hash = (Get-FileHash dist\BloodMITM-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  BloodMITM-windows-x86_64.zip" | Out-File -FilePath dist\SHA256SUMS-windows.txt -Encoding ascii
 
