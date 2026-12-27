@@ -402,15 +402,15 @@ static bool init_root_ca(void) {
     snprintf(g_ca_path, sizeof(g_ca_path), "%s/ca.crt", dir);
     snprintf(key_path, sizeof(key_path), "%s/ca.key", dir);
 
-    // Try loading existing CA
-    FILE *fc = fopen(g_ca_path, "r");
-    FILE *fk = fopen(key_path, "r");
-    if (fc && fk) {
-        g_ca_cert = PEM_read_X509(fc, NULL, NULL, NULL);
-        g_ca_key = PEM_read_PrivateKey(fk, NULL, NULL, NULL);
+    // Try loading existing CA (BIO_new_file avoids Windows OPENSSL_Applink crash)
+    BIO *bc = BIO_new_file(g_ca_path, "r");
+    BIO *bk = BIO_new_file(key_path, "r");
+    if (bc && bk) {
+        g_ca_cert = PEM_read_bio_X509(bc, NULL, NULL, NULL);
+        g_ca_key = PEM_read_bio_PrivateKey(bk, NULL, NULL, NULL);
     }
-    if (fc) fclose(fc);
-    if (fk) fclose(fk);
+    if (bc) BIO_free(bc);
+    if (bk) BIO_free(bk);
 
     if (g_ca_cert && g_ca_key) {
         pthread_mutex_unlock(&g_ca_lock);
@@ -452,10 +452,10 @@ static bool init_root_ca(void) {
         return false;
     }
 
-    FILE *out_c = fopen(g_ca_path, "w");
-    if (out_c) { PEM_write_X509(out_c, cert); fclose(out_c); }
-    FILE *out_k = fopen(key_path, "w");
-    if (out_k) { bm_chmod_600(key_path); PEM_write_PrivateKey(out_k, pkey, NULL, NULL, 0, NULL, NULL); fclose(out_k); }
+    BIO *out_c = BIO_new_file(g_ca_path, "w");
+    if (out_c) { PEM_write_bio_X509(out_c, cert); BIO_free(out_c); }
+    BIO *out_k = BIO_new_file(key_path, "w");
+    if (out_k) { bm_chmod_600(key_path); PEM_write_bio_PrivateKey(out_k, pkey, NULL, NULL, 0, NULL, NULL); BIO_free(out_k); }
 
     g_ca_cert = cert;
     g_ca_key = pkey;

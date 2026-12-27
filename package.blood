@@ -26,7 +26,7 @@ Package {
             include_dirs: ["vendor/openssl/include"]
             lib_dirs: ["vendor/openssl/lib"]
             c_flags: ["-O2", "-Wno-unused-parameter"]
-            libs: ["libssl", "libcrypto", "ws2_32", "iphlpapi", "wininet", "advapi32", "crypt32"]
+            libs: ["libssl", "libcrypto", "ws2_32", "iphlpapi", "wininet", "advapi32", "crypt32", "bcrypt", "user32"]
         }
     }
 }

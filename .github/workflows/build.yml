@@ -88,18 +88,27 @@ jobs:
           }
           if (-not $ossl) { throw "Could not find OpenSSL installation" }
           Write-Host "Using OpenSSL at $ossl"
-          New-Item -ItemType Directory -Force -Path "vendor\openssl\include", "vendor\openssl\lib", "vendor\openssl\bin" | Out-Null
+          New-Item -ItemType Directory -Force -Path "vendor\openssl\include", "vendor\openssl\lib" | Out-Null
           Copy-Item -Recurse -Force "$ossl\include\*" "vendor\openssl\include\"
-          $libCandidates = @(
+          $staticCandidates = @(
             "$ossl\lib\VC\x64\MD",
             "$ossl\lib\VC\x64\MT",
             "$ossl\lib"
           )
-          $libDir = $libCandidates | Where-Object { Test-Path "$_\libssl.lib" } | Select-Object -First 1
-          if (-not $libDir) { throw "Could not locate libssl.lib under $ossl" }
-          Copy-Item -Force "$libDir\libssl.lib" "vendor\openssl\lib\"
-          Copy-Item -Force "$libDir\libcrypto.lib" "vendor\openssl\lib\"
-          Get-ChildItem -Path "$ossl\bin" -Filter "lib*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "vendor\openssl\bin\" -Force
+          $staticDir = $staticCandidates | Where-Object { Test-Path "$_\libssl_static.lib" } | Select-Object -First 1
+          if ($staticDir) {
+            Write-Host "Using static OpenSSL libs from $staticDir"
+            Copy-Item -Force "$staticDir\libssl_static.lib" "vendor\openssl\lib\libssl.lib"
+            Copy-Item -Force "$staticDir\libcrypto_static.lib" "vendor\openssl\lib\libcrypto.lib"
+          } else {
+            $libDir = $staticCandidates | Where-Object { Test-Path "$_\libssl.lib" } | Select-Object -First 1
+            if (-not $libDir) { throw "Could not locate libssl under $ossl" }
+            Write-Host "Fallback to dynamic OpenSSL libs from $libDir"
+            Copy-Item -Force "$libDir\libssl.lib" "vendor\openssl\lib\"
+            Copy-Item -Force "$libDir\libcrypto.lib" "vendor\openssl\lib\"
+            New-Item -ItemType Directory -Force -Path "vendor\openssl\bin" | Out-Null
+            Get-ChildItem -Path "$ossl\bin" -Filter "lib*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination "vendor\openssl\bin\" -Force
+          }
 
       # ── Build & Package ───────────────────────────────────────────────────
       - name: Build & Package (macOS)
@@ -147,9 +156,12 @@ jobs:
           $ErrorActionPreference = "Stop"
           blood pkg fetch
           blood build --release -o BloodMITM.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
           Copy-Item -Force BloodMITM.exe stage\
-          Get-ChildItem -Path "vendor\openssl\bin" -Filter "*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination stage\ -Force
+          if (Test-Path "vendor\openssl\bin") {
+            Get-ChildItem -Path "vendor\openssl\bin" -Filter "*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination stage\ -Force
+          }
           Compress-Archive -Path stage\* -DestinationPath dist\BloodMITM-windows-x86_64.zip -Force
           $hash = (Get-FileHash dist\BloodMITM-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  BloodMITM-windows-x86_64.zip" | Out-File -FilePath dist\SHA256SUMS-windows.txt -Encoding ascii
