@@ -9,7 +9,7 @@ Package {
     ffi: Ffi {
         symbols: ["bp_*"]
         macos: Link {
-            c_sources: ["c/proxy.c", "c/icon_mac.m"]
+            c_sources: ["c/proxy.c", "c/icon_mac.m", "c/updater.c"]
             c_flags: ["-std=gnu17", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I/opt/homebrew/include"]
             libs: ["ssl", "crypto"]
             frameworks: ["AppKit", "Foundation", "CoreGraphics"]

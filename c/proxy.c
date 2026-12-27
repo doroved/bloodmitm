@@ -226,6 +226,7 @@ static uint64_t g_seq = 1;
 
 static volatile int g_running = 0;
 static volatile int g_mitm = 1;
+static volatile int g_recording = 1;
 static int g_listen_fd = -1;
 static uint32_t g_port = 0;
 static pthread_t g_accept_thread;
@@ -302,6 +303,10 @@ static void exchange_free(Exchange *e) {
 }
 
 static uint64_t record_exchange(Exchange *src) {
+    if (!g_recording) {
+        exchange_free(src);
+        return 0;
+    }
     time_t now = time(NULL);
     struct tm tm_now;
     localtime_r(&now, &tm_now);
@@ -322,6 +327,12 @@ static uint64_t record_exchange(Exchange *src) {
 
 static void finish_exchange(uint64_t id, uint32_t status, uint32_t duration_ms, const char *ct,
                             char *res_headers, char *res_body, uint32_t res_body_len, char *err) {
+    if (id == 0) {
+        free(res_headers);
+        free(res_body);
+        free(err);
+        return;
+    }
     pthread_mutex_lock(&g_lock);
     for (uint32_t i = g_count; i > 0; i--) {
         Exchange *e = &g_exchanges[i - 1];
@@ -1015,6 +1026,33 @@ static int alpn_select_http11(SSL *ssl, const unsigned char **out, unsigned char
     return SSL_TLSEXT_ERR_NOACK;
 }
 
+static bool host_matches_suffix(const char *host, const char *suffix) {
+    size_t hl = strlen(host), sl = strlen(suffix);
+    if (hl < sl) return false;
+    if (strcasecmp(host + (hl - sl), suffix) != 0) return false;
+    return hl == sl || host[hl - sl - 1] == '.';
+}
+
+// System domains with strict certificate pinning (macOS Software Update, iCloud, App Store, etc.)
+static bool is_tls_passthrough_host(const char *host) {
+    if (!host || !host[0]) return false;
+    static const char *const pinned[] = {
+        "apple.com",
+        "icloud.com",
+        "icloud-content.com",
+        "mzstatic.com",
+        "cdn-apple.com",
+        "aaplimg.com",
+        "apple-cloudkit.com",
+        "apple-dns.net",
+        "apple-mapkit.com",
+    };
+    for (size_t i = 0; i < sizeof(pinned) / sizeof(pinned[0]); i++) {
+        if (host_matches_suffix(host, pinned[i])) return true;
+    }
+    return false;
+}
+
 static void handle_connect(int client_fd, const char *target, const ProcInfo *proc) {
     char host[256] = {0};
     uint16_t port = 443;
@@ -1035,14 +1073,15 @@ static void handle_connect(int client_fd, const char *target, const ProcInfo *pr
         return;
     }
 
-    if (!g_mitm) {
+    bool passthrough = !g_mitm || is_tls_passthrough_host(host);
+    if (passthrough) {
         uint64_t t0 = now_ms();
         tunnel_raw(client_fd, up_fd);
         Exchange ex = {0};
         snprintf(ex.method, sizeof(ex.method), "CONNECT");
         snprintf(ex.scheme, sizeof(ex.scheme), "https");
         snprintf(ex.host, sizeof(ex.host), "%s", host);
-        snprintf(ex.path, sizeof(ex.path), ":%u (tunnel)", (unsigned)port);
+        snprintf(ex.path, sizeof(ex.path), ":%u (passthrough)", (unsigned)port);
         if (proc) {
             ex.proc_pid = proc->pid;
             ex.proc_kind = proc->kind;
@@ -1698,6 +1737,7 @@ void bp_stop(void) {
 
 void bp_set_mitm(uint32_t on) { g_mitm = on ? 1 : 0; }
 uint32_t bp_get_mitm(void) { return (uint32_t)g_mitm; }
+void bp_set_recording(uint32_t on) { g_recording = on ? 1 : 0; }
 uint32_t bp_running_port(void) { return g_running ? g_port : 0; }
 
 uint32_t bp_count(void) {

@@ -32,7 +32,7 @@ pub fn switch_sized<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: boo
             shadow_alpha: if t.dark { 0.0 } else { 0.05 }
         })
         let travel = tw - thumb - inset * 2.0
-        let x = v.spring("thumb_x", if checked { travel } else { 0.0 }, ui.motion.SNAP)
+        let x = v.spring("thumb_x", if checked { travel } else { 0.0 }, motion.SNAP)
         v.row("track", ui.Box { style: track, w: .Fixed { pt: tw }, h: .Fixed { pt: th }, align: .Center }) { mut v =>
             v.decorative()
             v.spacer("lead", .Fixed { pt: std.num.clamp(x, 0.0, travel) }, .Fixed { pt: 1.0 })

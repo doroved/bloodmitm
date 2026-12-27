@@ -7,6 +7,7 @@ extern service Proxy {
     fn restart(port: u32) -> u32 = "bp_restart"
     fn set_mitm(on: u32) = "bp_set_mitm"
     fn get_mitm() -> u32 = "bp_get_mitm"
+    fn set_recording(on: u32) = "bp_set_recording"
     fn running_port() -> u32 = "bp_running_port"
     fn count() -> u32 = "bp_count"
     fn seq() -> u64 = "bp_seq"
@@ -27,6 +28,10 @@ extern service Proxy {
     fn icon_rgba(icon_id: u32, mut out: [u8]) -> i64 = "bp_icon_rgba"
     fn logo_rgba(dark: u32, mut out: [u8]) -> i64 = "bp_logo_rgba"
     fn system_lang() -> u32 = "bp_system_lang"
+    fn upd_status() -> u32 = "bp_upd_status"
+    fn upd_check() -> u32 = "bp_upd_check"
+    fn upd_install() -> u32 = "bp_upd_install"
+    fn upd_info(field: u32, mut out: [u8]) -> i64 = "bp_upd_info"
 }
 
 const F_METHOD: u32 = 0u32
@@ -76,6 +81,14 @@ priv fn read_net_service() -> str needs { Proxy } {
     buf.to_str() ?? "Wi-Fi"
 }
 
+priv fn read_upd_info(field: u32) -> str needs { Proxy } {
+    let buf = std.bytes.Bytes.zeroed(256u64)
+    let n = Proxy.upd_info(field, mut buf)
+    if n <= 0i64 { return "" }
+    buf.truncate(n.to_u64())
+    buf.to_str() ?? ""
+}
+
 pub struct Entry {
     idx: u32
     id: u64
@@ -113,13 +126,25 @@ pub enum Msg {
     ToggleSettings
     CloseSettings
     ToggleNewestFirst
-    PortDraft(str)
+    PortChange(ui.FieldChange)
     ApplyPort
-    UpstreamDraft(str)
+    UpstreamChange(ui.FieldChange)
     SetUpstreamProto(bool)
+    ToggleUpstream
     ApplyUpstream
     ClearUpstream
+    FieldSelectAll(u32)
     ToggleWrap
+    ToggleFilterMenu
+    CloseFilterMenu
+    ToggleHideErr
+    ToggleHideConnect
+    ToggleOnlyJson
+    ToggleOnlyTls
+    SetStatusFilter(u32)
+    ResetFilters
+    CheckUpdate
+    InstallUpdate
     CodeWheel { dx: f32, dy: f32, precise: bool }
     ListWheel { dy: f32, precise: bool }
     ScrollDrag(ui.DragEvent)
@@ -129,11 +154,12 @@ pub enum Msg {
 
 pub struct State {
     port: u32 = 8888u32
-    port_draft: str = "8888"
+    port_field: ui.TextField = ui.TextField { value: "8888", selection: ui.FieldSelection { anchor: 4u64, caret: 4u64 } }
     port_err: str = ""
     upstream: str = ""
-    upstream_draft: str = ""
+    upstream_field: ui.TextField = ui.TextField {}
     upstream_socks5: bool = false
+    upstream_enabled: bool = false
     upstream_err: str = ""
     mitm: bool = true
     dark: bool = true
@@ -146,10 +172,22 @@ pub struct State {
     paused: bool = false
     show_ca: bool = false
     show_settings: bool = false
+    show_filter_menu: bool = false
+    flt_hide_err: bool = false
+    flt_hide_connect: bool = false
+    flt_only_json: bool = false
+    flt_only_tls: bool = false
+    flt_status: u32 = 0u32 // 0=all, 1=2xx, 2=4xx/5xx
     ca_status: u32 = 0u32
     sys_status: u32 = 0u32
+    upd_status: u32 = 0u32
+    upd_cur: str = "0.1.0"
+    upd_latest: str = ""
+    upd_err: str = ""
     net_service: str = "Wi-Fi"
     ticks: u64 = 0u64
+    active_ticks: u64 = 0u64
+    has_focus: bool = false
     caret_on: bool = true
     scroll_y: f32 = 0.0
     scroll_fade: u64 = 0u64
@@ -163,6 +201,7 @@ pub struct State {
     tab: u64 = 0u64
     last_seq: u64 = 0u64
     entries: Vec<Entry> = []
+    vis_idx: Vec<u64> = []
     icon_ids: Vec<ui.ImageId> = []
     pending_icons: Vec<u32> = []
     logo_dark: ui.ImageId = ui.ImageId.none()
@@ -245,50 +284,71 @@ priv fn upload_pending_icons(mut s: State, mut sh: ui.Window) needs { Proxy, ui.
     }
 }
 
-priv fn filtered_entries(entries: Vec<Entry>, newest_first: bool, q: str) -> Vec<Entry> {
-    let vis: Vec<Entry> = []
-    let total = entries.len()
-    for i in 0u64..total {
-        let k = if newest_first { total - 1u64 - i } else { i }
-        let e = entries[k].clone()
-        if matches_filter(e, q) { vis.push(move e) }
+priv fn has_active_filters(s: State) -> bool {
+    s.flt_hide_err || s.flt_hide_connect || s.flt_only_json || s.flt_only_tls || s.flt_status != 0u32
+}
+
+priv fn entry_passes_filters(e: Entry, s: State, needle: str) -> bool {
+    if s.flt_hide_err && e.status == 0u32 { return false }
+    if s.flt_hide_connect && e.method == "CONNECT" { return false }
+    if s.flt_only_tls && !e.decrypted { return false }
+    if s.flt_only_json {
+        let ct = std.text.lower(e.content_type)
+        if !ct.contains("json") { return false }
     }
-    vis
+    if s.flt_status == 1u32 && (e.status < 200u32 || e.status >= 300u32) { return false }
+    if s.flt_status == 2u32 && e.status < 400u32 { return false }
+    if needle.len() > 0u64 {
+        return matches_filter(e, needle)
+    }
+    true
+}
+
+priv fn rebuild_vis_idx(mut s: State) {
+    let out: Vec<u64> = []
+    let total = s.entries.len()
+    let needle = std.text.lower(std.text.trim(s.filter_field.value))
+    let has_any = needle.len() > 0u64 || has_active_filters(s)
+    for i in 0u64..total {
+        let k = if s.newest_first { total - 1u64 - i } else { i }
+        if !has_any || entry_passes_filters(s.entries[k], s, needle) {
+            out.push(k)
+        }
+    }
+    s.vis_idx = move out
 }
 
 priv fn filtered_count(s: State) -> u64 {
-    let needle = std.text.lower(std.text.trim(s.filter_field.value))
-    if needle.len() == 0u64 { return s.entries.len() }
-    let c: u64 = 0u64
-    for i in 0u64..s.entries.len() {
-        if matches_filter(s.entries[i], s.filter_field.value) { c += 1u64 }
-    }
-    c
+    s.vis_idx.len()
 }
 
 priv fn sync_entries(mut s: State) needs { Proxy } {
     s.ca_status = Proxy.ca_status()
     s.sys_status = Proxy.sys_proxy_status()
+    let us = Proxy.upd_status()
+    if us != s.upd_status {
+        s.upd_status = us
+        if us == 3u32 { s.upd_latest = read_upd_info(1u32) }
+        else if us == 6u32 { s.upd_err = read_upd_info(2u32) }
+    }
     if s.paused { return }
     let seq: u64 = Proxy.seq()
     if seq == s.last_seq { return }
     s.last_seq = seq
+    s.active_ticks = 20u64
 
     // Anchor current viewport to the exact top visible entry ID before updating the list.
     // This prevents any shift when requests finish in-place OR when new requests arrive above.
     let anchor_id: u64 = 0u64
     let anchor_rem: f32 = 0.0
-    if s.scroll_y > 0.0 && s.entries.len() > 0u64 {
-        let old_vis = filtered_entries(s.entries, s.newest_first, s.filter_field.value)
-        if old_vis.len() > 0u64 {
-            let vh = list_view_h(s.win_h)
-            let old_max = std.num.max<f32>(0.0, old_vis.len().to_f32() * 64.0 + 16.0 - vh)
-            let clamped = std.num.clamp<f32>(s.scroll_y, 0.0, old_max)
-            let fi = (clamped / 64.0).to_u64()
-            if fi < old_vis.len() {
-                anchor_id = old_vis[fi].id
-                anchor_rem = clamped - fi.to_f32() * 64.0
-            }
+    if s.scroll_y > 0.0 && s.vis_idx.len() > 0u64 {
+        let vh = list_view_h(s.win_h)
+        let old_max = std.num.max<f32>(0.0, s.vis_idx.len().to_f32() * 64.0 + 16.0 - vh)
+        let clamped = std.num.clamp<f32>(s.scroll_y, 0.0, old_max)
+        let fi = (clamped / 64.0).to_u64()
+        if fi < s.vis_idx.len() {
+            anchor_id = s.entries[s.vis_idx[fi]].id
+            anchor_rem = clamped - fi.to_f32() * 64.0
         }
     }
 
@@ -318,15 +378,15 @@ priv fn sync_entries(mut s: State) needs { Proxy } {
         list.push(move e)
     }
     s.entries = move list
+    rebuild_vis_idx(mut s)
 
     // Restore exact pixel scroll position to the anchored entry ID (clamped to new bounds).
     if anchor_id > 0u64 {
-        let new_vis = filtered_entries(s.entries, s.newest_first, s.filter_field.value)
         let vh = list_view_h(s.win_h)
-        let new_max = std.num.max<f32>(0.0, new_vis.len().to_f32() * 64.0 + 16.0 - vh)
+        let new_max = std.num.max<f32>(0.0, s.vis_idx.len().to_f32() * 64.0 + 16.0 - vh)
         let found_pos: Option<u64> = .None
-        for ni in 0u64..new_vis.len() {
-            if new_vis[ni].id == anchor_id { found_pos = .Some(ni); break }
+        for ni in 0u64..s.vis_idx.len() {
+            if s.entries[s.vis_idx[ni]].id == anchor_id { found_pos = .Some(ni); break }
         }
         if found_pos is .Some(ni) {
             s.scroll_y = std.num.clamp<f32>(ni.to_f32() * 64.0 + anchor_rem, 0.0, new_max)
@@ -568,6 +628,109 @@ priv fn draw_code_static(mut v: ui.View<Msg>, key: str, vlines: Vec<VisualLine>,
     }
 }
 
+priv fn field_with(txt: str) -> ui.TextField {
+    let n = txt.len()
+    ui.TextField { value: txt.clone(), selection: ui.FieldSelection { anchor: n, caret: n } }
+}
+
+priv fn draw_text_input(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    placeholder: str,
+    f: ui.TextField,
+    h: f32,
+    font_sz: f32,
+    pad_right: f32,
+    caret_on: bool,
+    which: u32,
+    t: shadcn.Theme,
+    on_ch: (move ui.FieldChange) -> Msg
+) {
+    let font = t.font(font_sz, ui.FACE_REGULAR)
+    let empty = f.value.len() == 0u64
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed(h) }) { mut v =>
+        let fid = v.scope_id().child("field")
+        let frame = v.style(ui.Style { focus_for: fid, ..shadcn.input_frame(t, false, false) })
+        v.rect("frame", ui.Box { style: frame, w: .Fill, h: .Fill })
+        v.decorative()
+        let fst = v.style(ui.Style {
+            pad: ui.Insets { left: 12.0, top: 0.0, right: pad_right, bottom: 0.0 }
+            bg: .Some(ui.Color.clear())
+            color: .Some(if empty { t.muted_foreground } else { t.foreground })
+            caret_ink: .Some(if caret_on { t.foreground } else { ui.Color.clear() })
+            font: font
+        })
+        v.text_field("field", if empty { placeholder } else { label }, f, ui.FieldSpec { w: .Fill, h: .Fixed(h), font: .Some(font), style: fst }, on_ch)
+        // Cmd+A in both English ('a'=97) and Russian ('ф'=1092) keyboard layouts
+        v.on_key(.Char { ch: 97u32 }, ui.Mods { cmd: true }, Msg.FieldSelectAll(which))
+        v.on_key(.Char { ch: 1092u32 }, ui.Mods { cmd: true }, Msg.FieldSelectAll(which))
+        // Double-click selects all text in the field
+        v.on_input { move ev =>
+            match ev.kind {
+                .Down { clicks, .. } => if clicks >= 2u32 { .Send(Msg.FieldSelectAll(which)) } else { .Pass }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn draw_filter_button(mut v: ui.View<Msg>, active: bool, open: bool, t: shadcn.Theme) {
+    let col = if active || open { t.foreground } else { t.muted_foreground }
+    let st = v.style(ui.Style {
+        bg: .Some(if open || active { t.accent } else { ui.Color.clear() })
+        hover_bg: .Some(t.muted)
+        border_w: 1.0
+        border: .Some(if active { t.primary } else if open { t.ring } else { t.border })
+        radius: t.radius_sm()
+    })
+    v.row("flt_btn", ui.Box { w: .Fixed(26.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(Msg.ToggleFilterMenu)
+        v.canvas("f_ic", ui.Size { w: 14.0, h: 12.0 }, |mut c, _| {
+            let pen = ui.canvas.StrokeStyle { width: 1.35, ink: col }
+            // Top slider line + knob on right
+            c.line(ui.canvas.Pt.new(1.5, 3.0), ui.canvas.Pt.new(7.5, 3.0), pen)
+            c.line(ui.canvas.Pt.new(11.5, 3.0), ui.canvas.Pt.new(12.8, 3.0), pen)
+            ui.canvas.Ctx.ring(mut c, ui.canvas.Pt.new(9.5, 3.0), 1.8, 0.0, 6.2831855, 1.0, pen)
+            // Bottom slider line + knob on left
+            c.line(ui.canvas.Pt.new(1.5, 9.0), ui.canvas.Pt.new(2.8, 9.0), pen)
+            c.line(ui.canvas.Pt.new(6.8, 9.0), ui.canvas.Pt.new(12.8, 9.0), pen)
+            ui.canvas.Ctx.ring(mut c, ui.canvas.Pt.new(4.8, 9.0), 1.8, 0.0, 6.2831855, 1.0, pen)
+        })
+    }
+}
+
+priv fn draw_pause_button(mut v: ui.View<Msg>, paused: bool, t: shadcn.Theme) {
+    let col = if paused { t.primary_foreground } else { t.foreground }
+    let st = v.style(ui.Style {
+        bg: .Some(if paused { t.primary } else { ui.Color.clear() })
+        hover_bg: .Some(if paused { t.primary.scale_alpha(0.88) } else { t.muted })
+        border_w: 1.0
+        border: .Some(if paused { t.primary } else { t.border })
+        radius: t.radius_sm()
+    })
+    v.row("pause_btn", ui.Box { w: .Fixed(26.0), h: .Fixed(24.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(Msg.TogglePause)
+        v.canvas("p_ic", ui.Size { w: 12.0, h: 12.0 }, |mut c, _| {
+            if paused {
+                // Play triangle (▶)
+                let pen = ui.canvas.StrokeStyle { width: 1.5, ink: col }
+                c.line(ui.canvas.Pt.new(3.5, 2.0), ui.canvas.Pt.new(10.0, 6.0), pen)
+                c.line(ui.canvas.Pt.new(10.0, 6.0), ui.canvas.Pt.new(3.5, 10.0), pen)
+                c.line(ui.canvas.Pt.new(3.5, 10.0), ui.canvas.Pt.new(3.5, 2.0), pen)
+                c.line(ui.canvas.Pt.new(5.0, 4.0), ui.canvas.Pt.new(8.0, 6.0), pen)
+                c.line(ui.canvas.Pt.new(8.0, 6.0), ui.canvas.Pt.new(5.0, 8.0), pen)
+                c.line(ui.canvas.Pt.new(5.0, 8.0), ui.canvas.Pt.new(5.0, 4.0), pen)
+            } else {
+                // Pause bars (⏸)
+                let pen = ui.canvas.StrokeStyle { width: 2.0, ink: col }
+                c.line(ui.canvas.Pt.new(4.0, 2.2), ui.canvas.Pt.new(4.0, 9.8), pen)
+                c.line(ui.canvas.Pt.new(8.0, 2.2), ui.canvas.Pt.new(8.0, 9.8), pen)
+            }
+        })
+    }
+}
+
 priv fn draw_sort_button(mut v: ui.View<Msg>, newest_first: bool, t: shadcn.Theme) {
     let col = t.foreground
     let st = v.style(ui.Style {
@@ -674,7 +837,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 } else if s.sys_status == 3u32 {
                     shadcn.badge(mut v, "sys_st", l.other_proxy, .Destructive, t)
                 }
-                if s.upstream.len() > 0u64 {
+                if s.upstream_enabled && s.upstream.len() > 0u64 {
                     shadcn.badge(mut v, "up_b", "↑ ${truncate(s.upstream, 24u64)}", .Outline, t)
                 }
                 shadcn.separator_vertical(mut v, "sep1", 18.0, t)
@@ -705,6 +868,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                     v.text("ca_txt", ca_lbl, ca_txt_st)
                 }
 
+                if s.upd_status == 3u32 && s.upd_latest.len() > 0u64 {
+                    shadcn.button(mut v, "upd_pill", "↑ ${s.upd_latest}", shadcn.ButtonProps { variant: .Secondary, size: .Sm }, t, Msg.ToggleSettings)
+                }
                 shadcn.button(mut v, "settings", l.settings, shadcn.ButtonProps { variant: .Outline, size: .Sm }, t, Msg.ToggleSettings)
             }
 
@@ -715,45 +881,26 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                 v.col("list_pane", ui.Box { w: .Fixed(390.0), h: .Fill, style: pane_st }) { mut v =>
                     let hdr_pad = v.style(ui.Style { pad: ui.Insets.xy(12.0, 10.0) })
                     v.col("list_top", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: hdr_pad }) { mut v =>
-                        v.row("list_hdr", ui.Box { h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        v.row("list_hdr", ui.Box { h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
                             v.text("cnt", l.traffic, t_title)
-                            shadcn.badge(mut v, "n", "${s.entries.len()}", .Secondary, t)
+                            let flt_on = has_active_filters(s) || s.filter_field.value.len() > 0u64
+                            let cnt_txt = if flt_on { "${s.vis_idx.len()}/${s.entries.len()}" } else { "${s.entries.len()}" }
+                            shadcn.badge(mut v, "n", cnt_txt, if flt_on { .Default } else { .Secondary }, t)
                             v.space()
                             if s.toast.len() > 0u64 {
                                 v.text("toast", s.toast, t_sub)
                             }
+                            draw_filter_button(mut v, has_active_filters(s), s.show_filter_menu, t)
                             draw_sort_button(mut v, s.newest_first, t)
-                            shadcn.button(mut v, "pause", if s.paused { l.resume } else { l.pause }, shadcn.ButtonProps { variant: if s.paused { .Default } else { .Outline }, size: .Xs }, t, Msg.TogglePause)
+                            draw_pause_button(mut v, s.paused, t)
                             shadcn.button(mut v, "clear", l.clear, shadcn.ButtonProps { variant: .Ghost, size: .Xs }, t, Msg.Clear)
                         }
-                        // Stateful TextField with reliable Cmd+A and 600ms blinking caret
-                        let flt_font = t.font(13.5, ui.FACE_REGULAR)
-                        let flt_empty = s.filter_field.value.len() == 0u64
-                        v.stack("filter_wrap", ui.Box { w: .Fill, h: .Fixed(32.0) }) { mut v =>
-                            let fid = v.scope_id().child("field")
-                            let frame = v.style(ui.Style { focus_for: fid, ..shadcn.input_frame(t, false, false) })
-                            v.rect("frame", ui.Box { style: frame, w: .Fill, h: .Fill })
-                            v.decorative()
-                            let fst = v.style(ui.Style {
-                                pad: ui.Insets.xy(12.0, 0.0)
-                                bg: .Some(ui.Color.clear())
-                                color: .Some(if flt_empty { t.muted_foreground } else { t.foreground })
-                                caret_ink: .Some(if s.caret_on { t.foreground } else { ui.Color.clear() })
-                                font: flt_font
-                            })
-                            v.text_field("field", if flt_empty { l.filter_placeholder } else { "Filter" }, s.filter_field, ui.FieldSpec { w: .Fill, h: .Fixed(32.0), font: .Some(flt_font), style: fst }) { move ch => Msg.FilterChange(move ch) }
-                        }
+                        // Stateful TextField with reliable Cmd+A (EN+RU), double-click select, and blinking caret
+                        draw_text_input(mut v, "filter_wrap", "Filter", l.filter_placeholder, s.filter_field, 34.0, 13.5, 12.0, s.caret_on, 0u32, t) { move ch => Msg.FilterChange(move ch) }
                     }
                     shadcn.separator(mut v, "lsep", t)
-                    // Build filtered list in selected order (newest-first or oldest-first)
-                    let vis: Vec<Entry> = []
-                    let total = s.entries.len()
-                    for i in 0u64..total {
-                        let k = if s.newest_first { total - 1u64 - i } else { i }
-                        let e = s.entries[k].clone()
-                        if matches_filter(e, s.filter_field.value) { vis.push(move e) }
-                    }
-                    let vis_count = vis.len()
+                    // Use precomputed filtered index list (O(1) in draw, zero cloning of off-screen rows)
+                    let vis_count = s.vis_idx.len()
                     let row_h: f32 = 64.0
                     let view_h = list_view_h(v.vp().h)
                     let content_h: f32 = vis_count.to_f32() * row_h + 16.0
@@ -782,7 +929,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                                 let list_pad = ui.Insets { left: 8.0, top: 8.0, right: 12.0, bottom: 0.0 }
                                 v.col("req_list", ui.Box { w: .Fill, h: .Fixed(stack_h), pad: list_pad, gap: 6.0 }) { mut v =>
                                     for vi in first..end {
-                                        let e = vis[vi].clone()
+                                        let e = s.entries[s.vis_idx[vi]].clone()
                                         let is_sel = match s.selected { .Some(si) => si == e.idx, .None => false }
                                         let row_st = v.style(ui.Style {
                                             bg: .Some(if is_sel { t.accent } else { t.card })
@@ -932,59 +1079,107 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
 
+        // ── Traffic Filter Dropdown Overlay (elevated panel with deep drop shadow) ─
+        if s.show_filter_menu {
+            let panel_st = v.style(ui.Style {
+                bg: .Some(if t.dark { ui.Color.srgb(26, 26, 30, 1.0) } else { t.popover })
+                border_w: 1.0
+                border: .Some(if t.dark { ui.Color.srgb(72, 72, 82, 1.0) } else { t.border })
+                radius: t.radius_md()
+                corners: .Rounded
+                pad: ui.Insets.all(6.0)
+                shadow_blur: 28.0
+                shadow_dy: 12.0
+                shadow_alpha: if t.dark { 0.80 } else { 0.20 }
+            })
+            v.stack("flt_overlay", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                v.rect("flt_scrim", ui.Box { w: .Fill, h: .Fill })
+                v.on_click(Msg.CloseFilterMenu)
+                v.key(.Escape, ui.Mods {}, Msg.CloseFilterMenu)
+                let menu_pad = ui.Insets { left: 140.0, top: 108.0, right: 0.0, bottom: 0.0 }
+                v.col("flt_pos", ui.Box { w: .Fill, h: .Fill, pad: menu_pad }) { mut v =>
+                    v.col("flt_panel", ui.Box { w: .Fixed(254.0), h: .Hug, style: panel_st }) { mut v =>
+                        shadcn.menu_group_label(mut v, "g_hide", l.flt_section_hide, t)
+                        shadcn.menu_item(mut v, "m_err", l.flt_hide_err, shadcn.ItemProps { mark: .Check, checked: s.flt_hide_err }, t, Msg.ToggleHideErr)
+                        shadcn.menu_item(mut v, "m_con", l.flt_hide_connect, shadcn.ItemProps { mark: .Check, checked: s.flt_hide_connect }, t, Msg.ToggleHideConnect)
+                        shadcn.menu_separator(mut v, "ms1", t)
+                        shadcn.menu_group_label(mut v, "g_only", l.flt_section_only, t)
+                        shadcn.menu_item(mut v, "m_json", l.flt_only_json, shadcn.ItemProps { mark: .Check, checked: s.flt_only_json }, t, Msg.ToggleOnlyJson)
+                        shadcn.menu_item(mut v, "m_tls", l.flt_only_tls, shadcn.ItemProps { mark: .Check, checked: s.flt_only_tls }, t, Msg.ToggleOnlyTls)
+                        shadcn.menu_separator(mut v, "ms2", t)
+                        shadcn.menu_group_label(mut v, "g_st", l.flt_section_status, t)
+                        shadcn.menu_item(mut v, "m_s0", l.flt_st_all, shadcn.ItemProps { mark: .Radio, checked: s.flt_status == 0u32 }, t, Msg.SetStatusFilter(0u32))
+                        shadcn.menu_item(mut v, "m_s1", l.flt_st_2xx, shadcn.ItemProps { mark: .Radio, checked: s.flt_status == 1u32 }, t, Msg.SetStatusFilter(1u32))
+                        shadcn.menu_item(mut v, "m_s2", l.flt_st_4xx5xx, shadcn.ItemProps { mark: .Radio, checked: s.flt_status == 2u32 }, t, Msg.SetStatusFilter(2u32))
+                        if has_active_filters(s) {
+                            shadcn.menu_separator(mut v, "ms3", t)
+                            shadcn.menu_item(mut v, "m_rst", l.flt_reset, shadcn.ItemProps { destructive: true }, t, Msg.ResetFilters)
+                        }
+                    }
+                }
+            }
+        }
+
         // ── Settings Dialog (shadcn.dialog) ─────────────────────────────────
         shadcn.dialog(mut v, "settings_dialog", s.show_settings, 500.0, t, Msg.CloseSettings) { mut v =>
             shadcn.dialog_header(mut v, "set_head", l.set_title, l.set_desc, t)
             v.col("set_body", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
                 v.col("port_sec", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
                     v.text("port_lbl", l.port_label, t_title)
-                    v.row("port_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }) { mut v =>
-                        shadcn.input(mut v, "port_in", "Port", s.port_draft, shadcn.InputProps { placeholder: "7777", h: 34.0 }, t) { move txt => Msg.PortDraft(move txt) }
-                        shadcn.button(mut v, "port_apply", l.apply, shadcn.ButtonProps { variant: .Default, size: .Sm }, t, Msg.ApplyPort)
+                    v.row("port_row", ui.Box { w: .Fill, h: .Fixed(36.0), gap: 8.0, align: .Center }) { mut v =>
+                        draw_text_input(mut v, "port_in", "Port", "7777", s.port_field, 36.0, 14.0, 12.0, s.caret_on, 1u32, t) { move ch => Msg.PortChange(move ch) }
+                        shadcn.button(mut v, "port_apply", l.apply, shadcn.ButtonProps { variant: .Default, size: .Default }, t, Msg.ApplyPort)
                     }
                     if s.port_err.len() > 0u64 {
                         shadcn.alert(mut v, "port_err", .Destructive, "!", l.req_error, s.port_err, t)
                     }
                 }
                 shadcn.separator(mut v, "set_su", t)
-                v.col("up_sec", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
-                    v.text("up_lbl", l.up_label, t_title)
-                    let seg_bg = v.style(ui.Style { bg: .Some(t.muted), border_w: 1.0, border: .Some(t.border), radius: t.radius_md(), pad: ui.Insets.all(3.0) })
-                    let seg_on = v.style(ui.Style { bg: .Some(t.primary), radius: t.radius_sm(), pad: ui.Insets.xy(7.0, 0.0) })
-                    let seg_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.accent), radius: t.radius_sm(), pad: ui.Insets.xy(7.0, 0.0) })
-                    let seg_t_on = v.style(ui.Style { color: .Some(t.primary_foreground), font: t.font(11.5, ui.FACE_SEMIBOLD), text_trim: .Cap })
-                    let seg_t_off = v.style(ui.Style { color: .Some(t.muted_foreground), font: t.font(11.5, ui.FACE_MEDIUM), text_trim: .Cap })
-                    let clr_st = v.style(ui.Style { bg: .Some(t.muted), hover_bg: .Some(t.accent), radius: 10.0 })
-                    v.row("up_row", ui.Box { w: .Fill, h: .Fixed(34.0), gap: 8.0, align: .Center }) { mut v =>
-                        v.row("up_seg", ui.Box { w: .Hug, h: .Fixed(34.0), align: .Center, gap: 2.0, style: seg_bg }) { mut v =>
-                            v.row("up_http", ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, style: if !s.upstream_socks5 { seg_on } else { seg_off } }) { mut v =>
-                                v.on_click(Msg.SetUpstreamProto(false))
-                                v.text("ht", "HTTP", if !s.upstream_socks5 { seg_t_on } else { seg_t_off })
+                v.col("up_sec", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+                    v.row("up_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                        v.text("up_lbl", l.up_label, t_title)
+                        v.space()
+                        shadcn.switch_sized(mut v, "up_sw", "", s.upstream_enabled, .Lg, t, Msg.ToggleUpstream)
+                    }
+                    if s.upstream_enabled {
+                        let seg_bg = v.style(ui.Style { bg: .Some(t.muted), border_w: 1.0, border: .Some(t.border), radius: t.radius_md(), pad: ui.Insets.all(3.0) })
+                        let seg_on = v.style(ui.Style { bg: .Some(if t.dark { ui.Color.srgb(46, 46, 54, 1.0) } else { t.card }), border_w: 1.0, border: .Some(t.border), radius: t.radius_sm(), pad: ui.Insets.xy(8.0, 0.0) })
+                        let seg_off = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(t.accent), radius: t.radius_sm(), pad: ui.Insets.xy(8.0, 0.0) })
+                        let seg_t_on = v.style(ui.Style { color: .Some(t.foreground), font: t.font(12.0, ui.FACE_SEMIBOLD), text_trim: .Cap })
+                        let seg_t_off = v.style(ui.Style { color: .Some(t.muted_foreground), font: t.font(12.0, ui.FACE_MEDIUM), text_trim: .Cap })
+                        let clr_st = v.style(ui.Style { bg: .Some(t.muted), hover_bg: .Some(t.accent), radius: 10.0 })
+                        let up_has_txt = s.upstream_field.value.len() > 0u64
+                        v.row("up_row", ui.Box { w: .Fill, h: .Fixed(36.0), gap: 8.0, align: .Center }) { mut v =>
+                            v.row("up_seg", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, gap: 2.0, style: seg_bg }) { mut v =>
+                                v.row("up_http", ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, style: if !s.upstream_socks5 { seg_on } else { seg_off } }) { mut v =>
+                                    v.on_click(Msg.SetUpstreamProto(false))
+                                    v.text("ht", "HTTP", if !s.upstream_socks5 { seg_t_on } else { seg_t_off })
+                                }
+                                v.row("up_s5", ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, style: if s.upstream_socks5 { seg_on } else { seg_off } }) { mut v =>
+                                    v.on_click(Msg.SetUpstreamProto(true))
+                                    v.text("s5", "SOCKS5", if s.upstream_socks5 { seg_t_on } else { seg_t_off })
+                                }
                             }
-                            v.row("up_s5", ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center, style: if s.upstream_socks5 { seg_on } else { seg_off } }) { mut v =>
-                                v.on_click(Msg.SetUpstreamProto(true))
-                                v.text("s5", "SOCKS5", if s.upstream_socks5 { seg_t_on } else { seg_t_off })
-                            }
-                        }
-                        v.stack("up_in_wrap", ui.Box { w: .Fill, h: .Fixed(34.0) }) { mut v =>
-                            shadcn.input(mut v, "up_in", "Upstream", s.upstream_draft, shadcn.InputProps { placeholder: l.up_placeholder.clone(), h: 34.0 }, t) { move txt => Msg.UpstreamDraft(move txt) }
-                            if s.upstream_draft.len() > 0u64 {
-                                v.row("up_clr_pos", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 7.0, bottom: 0.0 } }) { mut v =>
-                                    v.row("up_clr", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: clr_st }) { mut v =>
-                                        v.on_click(Msg.ClearUpstream)
-                                        v.canvas("clr_x", ui.Size { w: 10.0, h: 10.0 }, |mut c, _| {
-                                            let pen = ui.canvas.StrokeStyle { width: 1.5, ink: t.muted_foreground }
-                                            c.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(8.0, 8.0), pen)
-                                            c.line(ui.canvas.Pt.new(8.0, 2.0), ui.canvas.Pt.new(2.0, 8.0), pen)
-                                        })
+                            v.stack("up_in_wrap", ui.Box { w: .Fill, h: .Fixed(36.0) }) { mut v =>
+                                draw_text_input(mut v, "up_in", "Upstream", l.up_placeholder.clone(), s.upstream_field, 36.0, 14.0, if up_has_txt { 32.0 } else { 12.0 }, s.caret_on, 2u32, t) { move ch => Msg.UpstreamChange(move ch) }
+                                if up_has_txt {
+                                    v.row("up_clr_pos", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 8.0, bottom: 0.0 } }) { mut v =>
+                                        v.row("up_clr", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), align: .Center, justify: .Center, style: clr_st }) { mut v =>
+                                            v.on_click(Msg.ClearUpstream)
+                                            v.canvas("clr_x", ui.Size { w: 10.0, h: 10.0 }, |mut c, _| {
+                                                let pen = ui.canvas.StrokeStyle { width: 1.5, ink: t.muted_foreground }
+                                                c.line(ui.canvas.Pt.new(2.0, 2.0), ui.canvas.Pt.new(8.0, 8.0), pen)
+                                                c.line(ui.canvas.Pt.new(8.0, 2.0), ui.canvas.Pt.new(2.0, 8.0), pen)
+                                            })
+                                        }
                                     }
                                 }
                             }
+                            shadcn.button(mut v, "up_apply", l.apply, shadcn.ButtonProps { variant: .Default, size: .Default }, t, Msg.ApplyUpstream)
                         }
-                        shadcn.button(mut v, "up_apply", l.apply, shadcn.ButtonProps { variant: .Default, size: .Sm }, t, Msg.ApplyUpstream)
-                    }
-                    if s.upstream_err.len() > 0u64 {
-                        shadcn.alert(mut v, "up_err", .Destructive, "!", l.req_error, s.upstream_err, t)
+                        if s.upstream_err.len() > 0u64 {
+                            shadcn.alert(mut v, "up_err", .Destructive, "!", l.req_error, s.upstream_err, t)
+                        }
                     }
                 }
                 shadcn.separator(mut v, "set_s0", t)
@@ -1003,6 +1198,26 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         v.text("tl2", l.dark_desc, t_sub)
                     }
                     shadcn.switch_sized(mut v, "thm_sw", "", s.dark, .Lg, t, Msg.ToggleTheme)
+                }
+                shadcn.separator(mut v, "set_s3", t)
+                v.row("upd_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.col("upd_t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        v.text("ul1", "${l.upd_title} · v${s.upd_cur}", t_title)
+                        let udesc = if s.upd_status == 1u32 { l.upd_checking.clone() }
+                            else if s.upd_status == 2u32 { l.upd_up_to_date.clone() }
+                            else if s.upd_status == 3u32 { "${l.upd_available}${s.upd_latest}" }
+                            else if s.upd_status == 4u32 { l.upd_downloading.clone() }
+                            else if s.upd_status == 5u32 { l.upd_restarting.clone() }
+                            else if s.upd_status == 6u32 { s.upd_err.clone() }
+                            else { "github.com/doroved/bloodmitm" }
+                        v.text("ul2", udesc, t_sub)
+                    }
+                    if s.upd_status == 3u32 {
+                        shadcn.button(mut v, "upd_go", l.upd_install, shadcn.ButtonProps { variant: .Default, size: .Xs }, t, Msg.InstallUpdate)
+                    } else {
+                        let ubusy = s.upd_status == 1u32 || s.upd_status == 4u32 || s.upd_status == 5u32
+                        shadcn.button(mut v, "upd_chk", if ubusy { "..." } else { l.upd_check }, shadcn.ButtonProps { variant: .Outline, size: .Xs, disabled: ubusy }, t, Msg.CheckUpdate)
+                    }
                 }
             }
             shadcn.dialog_footer(mut v, "set_foot") { mut v =>
@@ -1082,7 +1297,8 @@ priv fn save_prefs(s: State) needs { std.sys.Env, std.sys.Fs } {
     let dark_s = if s.dark { "1" } else { "0" }
     let new_s = if s.newest_first { "1" } else { "0" }
     let wrap_s = if s.wrap_code { "1" } else { "0" }
-    let body = "lang=${lang_s}\ndark=${dark_s}\nnewest=${new_s}\nwrap=${wrap_s}\nport=${s.port}\nupstream=${s.upstream}\n"
+    let up_on_s = if s.upstream_enabled { "1" } else { "0" }
+    let body = "lang=${lang_s}\ndark=${dark_s}\nnewest=${new_s}\nwrap=${wrap_s}\nport=${s.port}\nupstream_on=${up_on_s}\nupstream=${s.upstream}\n"
     let raw = std.bytes.of_str(body)
     let _ = try std.sys.Fs.write_atomic(prefs_path(), raw.view_of())
 }
@@ -1097,6 +1313,9 @@ priv fn split_upstream(u: str) -> (bool, str) {
 
 priv fn load_prefs_into(mut s: State) needs { Proxy, std.sys.Env, std.sys.Fs } {
     let txt = std.sys.Fs.read_text(prefs_path()) catch { _ => return }
+    let has_up_on = false
+    let up_on = true
+    let saved_up = ""
     for line in std.text.split(txt, "\n") {
         if line == "lang=ru" { s.lang = .Ru }
         else if line == "lang=en" { s.lang = .En }
@@ -1106,22 +1325,34 @@ priv fn load_prefs_into(mut s: State) needs { Proxy, std.sys.Env, std.sys.Fs } {
         else if line == "newest=1" { s.newest_first = true }
         else if line == "wrap=0" { s.wrap_code = false }
         else if line == "wrap=1" { s.wrap_code = true }
+        else if line == "upstream_on=0" { has_up_on = true; up_on = false }
+        else if line == "upstream_on=1" { has_up_on = true; up_on = true }
         else if line.starts_with("upstream=") {
-            let u = std.text.trim(line[9..line.len()].clone())
-            if u.len() > 0u64 {
-                let raw = std.bytes.of_str(u)
-                if Proxy.set_upstream(raw.view_of()) == 1u32 {
-                    let buf = std.bytes.Bytes.zeroed(320u64)
-                    let n = Proxy.get_upstream(mut buf)
-                    if n > 0i64 {
-                        buf.truncate(n.to_u64())
-                        s.upstream = buf.to_str() ?? u
-                        let (is_s5, hp) = split_upstream(s.upstream)
-                        s.upstream_socks5 = is_s5
-                        s.upstream_draft = move hp
-                    }
+            saved_up = std.text.trim(line[9..line.len()].clone())
+        }
+    }
+    if saved_up.len() > 0u64 {
+        let (is_s5, hp) = split_upstream(saved_up)
+        s.upstream = saved_up.clone()
+        s.upstream_socks5 = is_s5
+        s.upstream_field = field_with(hp)
+        let should_enable = if has_up_on { up_on } else { true }
+        if should_enable {
+            let raw = std.bytes.of_str(saved_up)
+            if Proxy.set_upstream(raw.view_of()) == 1u32 {
+                let buf = std.bytes.Bytes.zeroed(320u64)
+                let n = Proxy.get_upstream(mut buf)
+                if n > 0i64 {
+                    buf.truncate(n.to_u64())
+                    s.upstream = buf.to_str() ?? saved_up
+                    let (is_s5_2, hp2) = split_upstream(s.upstream)
+                    s.upstream_socks5 = is_s5_2
+                    s.upstream_field = field_with(hp2)
+                    s.upstream_enabled = true
                 }
             }
+        } else {
+            s.upstream_enabled = false
         }
     }
 }
@@ -1150,12 +1381,21 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.ticks += 1u64
             if s.scroll_fade > 0u64 && !s.sb_dragging { s.scroll_fade -= 1u64 }
             if s.code_fade > 0u64 { s.code_fade -= 1u64 }
-            if (s.ticks % 3u64) == 0u64 { s.caret_on = !s.caret_on }
-            if (s.ticks % 16u64) == 0u64 {
+            if s.active_ticks > 0u64 { s.active_ticks -= 1u64 }
+            let busy = s.scroll_fade > 0u64 || s.code_fade > 0u64 || s.ca_status == 1u32 || s.sys_status == 1u32 || s.upd_status == 1u32 || s.upd_status == 4u32
+            let live = s.sys_status == 2u32 || s.active_ticks > 0u64
+            if s.has_focus {
+                let blink_mod: u64 = if busy { 5u64 } else if live { 2u64 } else { 1u64 }
+                if (s.ticks % blink_mod) == 0u64 { s.caret_on = !s.caret_on }
+            } else {
+                s.caret_on = true
+            }
+            let refresh_mod: u64 = if live { 60u64 } else { 30u64 }
+            if (s.ticks % refresh_mod) == 0u64 {
                 Proxy.sys_proxy_refresh()
             }
             sync_entries(mut s)
-            let next_ms = if s.scroll_fade > 0u64 || s.code_fade > 0u64 { 100 } else { 250 }
+            let next_ms = if busy { 100 } else if live { 250 } else if s.has_focus { 500 } else { 1000 }
             cmds.after(std.time.millis(next_ms), Msg.Tick)
         }
         .Select(idx) => {
@@ -1172,7 +1412,9 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .FilterChange(ch) => {
             s.filter_field.apply_change(ch)
             s.caret_on = true
+            s.active_ticks = 20u64
             s.scroll_y = 0.0
+            rebuild_vis_idx(mut s)
         }
         .ToggleMitm => {
             s.mitm = !s.mitm
@@ -1217,18 +1459,19 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         }
         .TogglePause => {
             s.paused = !s.paused
+            Proxy.set_recording(if s.paused { 0u32 } else { 1u32 })
             if !s.paused { sync_entries(mut s) }
         }
         .ToggleSettings => {
             s.show_settings = !s.show_settings
-            s.port_draft = "${s.port}"
+            s.port_field = field_with("${s.port}")
             s.port_err = ""
             if s.upstream.len() > 0u64 {
                 let (is_s5, hp) = split_upstream(s.upstream)
                 s.upstream_socks5 = is_s5
-                s.upstream_draft = move hp
+                s.upstream_field = field_with(hp)
             } else {
-                s.upstream_draft = ""
+                s.upstream_field = ui.TextField {}
             }
             s.upstream_err = ""
         }
@@ -1236,15 +1479,17 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
         .ToggleNewestFirst => {
             s.newest_first = !s.newest_first
             s.scroll_y = 0.0
+            rebuild_vis_idx(mut s)
             save_prefs(s)
         }
-        .PortDraft(txt) => {
-            s.port_draft = move txt
+        .PortChange(ch) => {
+            s.port_field.apply_change(ch)
+            s.caret_on = true
             s.port_err = ""
         }
         .ApplyPort => {
             let l = tr(s.lang)
-            let p = std.num.parse_u64(std.text.trim(s.port_draft)) ?? 0u64
+            let p = std.num.parse_u64(std.text.trim(s.port_field.value)) ?? 0u64
             if p < 1024u64 || p > 65535u64 {
                 s.port_err = l.port_err_range
             } else {
@@ -1253,24 +1498,74 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     s.port_err = "${l.port_err_bind}${p}"
                 } else {
                     s.port = bound
-                    s.port_draft = "${bound}"
+                    s.port_field = field_with("${bound}")
                     s.port_err = ""
                     s.toast = ":${bound}"
                     save_prefs(s)
                 }
             }
         }
-        .UpstreamDraft(txt) => {
-            s.upstream_draft = move txt
+        .UpstreamChange(ch) => {
+            s.upstream_field.apply_change(ch)
+            s.caret_on = true
             s.upstream_err = ""
         }
         .SetUpstreamProto(is_s5) => {
             s.upstream_socks5 = is_s5
             s.upstream_err = ""
         }
+        .ToggleUpstream => {
+            let l = tr(s.lang)
+            if s.upstream_enabled {
+                let empty = std.bytes.of_str("")
+                let _ = Proxy.set_upstream(empty.view_of())
+                s.upstream_enabled = false
+                s.upstream_err = ""
+                s.toast = l.up_cleared
+                save_prefs(s)
+            } else {
+                let trimmed = std.text.trim(s.upstream_field.value)
+                let target = if trimmed.len() > 0u64 {
+                    let low = std.text.lower(trimmed)
+                    if low.starts_with("http://") || low.starts_with("socks5://") || low.starts_with("socks5h://") {
+                        trimmed.clone()
+                    } else if s.upstream_socks5 {
+                        "socks5://${trimmed}"
+                    } else {
+                        "http://${trimmed}"
+                    }
+                } else {
+                    s.upstream.clone()
+                }
+                if target.len() == 0u64 {
+                    // First time enabling with empty address: just expand the input row without error
+                    s.upstream_enabled = true
+                    s.upstream_err = ""
+                } else {
+                    let raw = std.bytes.of_str(target)
+                    if Proxy.set_upstream(raw.view_of()) == 1u32 {
+                        let buf = std.bytes.Bytes.zeroed(320u64)
+                        let n = Proxy.get_upstream(mut buf)
+                        if n > 0i64 {
+                            buf.truncate(n.to_u64())
+                            s.upstream = buf.to_str() ?? target
+                            let (is_s5, hp) = split_upstream(s.upstream)
+                            s.upstream_socks5 = is_s5
+                            s.upstream_field = field_with(hp)
+                            s.upstream_enabled = true
+                            s.upstream_err = ""
+                            s.toast = l.up_saved
+                            save_prefs(s)
+                        }
+                    } else {
+                        s.upstream_err = l.up_err
+                    }
+                }
+            }
+        }
         .ApplyUpstream => {
             let l = tr(s.lang)
-            let trimmed = std.text.trim(s.upstream_draft)
+            let trimmed = std.text.trim(s.upstream_field.value)
             let full = if trimmed.len() == 0u64 {
                 ""
             } else {
@@ -1292,13 +1587,15 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
                     s.upstream = buf.to_str() ?? full
                     let (is_s5, hp) = split_upstream(s.upstream)
                     s.upstream_socks5 = is_s5
-                    s.upstream_draft = move hp
+                    s.upstream_field = field_with(hp)
+                    s.upstream_enabled = true
                 } else {
                     s.upstream = ""
-                    s.upstream_draft = ""
+                    s.upstream_field = ui.TextField {}
+                    s.upstream_enabled = false
                 }
                 s.upstream_err = ""
-                s.toast = if s.upstream.len() > 0u64 { l.up_saved } else { l.up_cleared }
+                s.toast = if s.upstream_enabled { l.up_saved } else { l.up_cleared }
                 save_prefs(s)
             } else {
                 s.upstream_err = l.up_err
@@ -1309,10 +1606,16 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             let empty = std.bytes.of_str("")
             let _ = Proxy.set_upstream(empty.view_of())
             s.upstream = ""
-            s.upstream_draft = ""
+            s.upstream_field = ui.TextField {}
             s.upstream_err = ""
             s.toast = l.up_cleared
             save_prefs(s)
+        }
+        .FieldSelectAll(which) => {
+            if which == 0u32 { s.filter_field.select_all() }
+            else if which == 1u32 { s.port_field.select_all() }
+            else if which == 2u32 { s.upstream_field.select_all() }
+            s.caret_on = true
         }
         .ToggleWrap => {
             s.wrap_code = !s.wrap_code
@@ -1320,6 +1623,65 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             s.code_y = 0.0
             rebuild_visual(mut s)
             save_prefs(s)
+        }
+        .ToggleFilterMenu => {
+            s.show_filter_menu = !s.show_filter_menu
+        }
+        .CloseFilterMenu => {
+            s.show_filter_menu = false
+        }
+        .ToggleHideErr => {
+            s.flt_hide_err = !s.flt_hide_err
+            s.scroll_y = 0.0
+            rebuild_vis_idx(mut s)
+        }
+        .ToggleHideConnect => {
+            s.flt_hide_connect = !s.flt_hide_connect
+            s.scroll_y = 0.0
+            rebuild_vis_idx(mut s)
+        }
+        .ToggleOnlyJson => {
+            s.flt_only_json = !s.flt_only_json
+            s.scroll_y = 0.0
+            rebuild_vis_idx(mut s)
+        }
+        .ToggleOnlyTls => {
+            s.flt_only_tls = !s.flt_only_tls
+            s.scroll_y = 0.0
+            rebuild_vis_idx(mut s)
+        }
+        .SetStatusFilter(code) => {
+            s.flt_status = code
+            s.scroll_y = 0.0
+            rebuild_vis_idx(mut s)
+        }
+        .ResetFilters => {
+            s.flt_hide_err = false
+            s.flt_hide_connect = false
+            s.flt_only_json = false
+            s.flt_only_tls = false
+            s.flt_status = 0u32
+            s.scroll_y = 0.0
+            s.show_filter_menu = false
+            rebuild_vis_idx(mut s)
+        }
+        .CheckUpdate => {
+            let _ = Proxy.upd_check()
+            s.upd_status = Proxy.upd_status()
+            s.upd_err = ""
+            if !s.polling {
+                s.polling = true
+                cmds.after(std.time.millis(150), Msg.Tick)
+            }
+        }
+        .InstallUpdate => {
+            let _ = Proxy.upd_install()
+            s.upd_status = Proxy.upd_status()
+            s.upd_err = ""
+            if !s.polling {
+                s.polling = true
+                cmds.after(std.time.millis(150), Msg.Tick)
+            }
         }
         .CodeWheel { dx, dy, precise } => {
             let dy_px = if precise { dy } else { dy * 28.0 }
@@ -1380,6 +1742,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
             Proxy.clear()
             s.last_seq = 0u64
             s.entries = []
+            s.vis_idx = []
             s.selected = .None
             s.scroll_y = 0.0
             s.toast = l.toast_cleared
@@ -1436,7 +1799,7 @@ pub fn main() -> u8 {
         let sys_lang: UiLang = if Proxy.system_lang() == 1u32 { .Ru } else { .En }
         let state = State {
             port: bound
-            port_draft: "${bound}"
+            port_field: field_with("${bound}")
             mitm: true
             dark: true
             lang: sys_lang
@@ -1444,6 +1807,7 @@ pub fn main() -> u8 {
             show_ca: false
             ca_status: Proxy.ca_status()
             sys_status: Proxy.sys_proxy_status()
+            upd_cur: read_upd_info(0u32)
             net_service: read_net_service()
             ca_path: ca
         }
@@ -1473,6 +1837,12 @@ pub fn main() -> u8 {
             match move pump {
                 .Done => break
                 .Draw => {
+                    if state.upd_status == 5u32 { break }
+                    let foc = !scene.focused().is_none()
+                    if foc != state.has_focus {
+                        state.has_focus = foc
+                        state.caret_on = true
+                    }
                     let vp = scene.draft.vp()
                     if vp.h != state.win_h || vp.w != state.win_w {
                         state.win_w = vp.w

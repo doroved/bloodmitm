@@ -73,6 +73,25 @@ pub struct Strings {
     pub toast_replaying: str
     pub toast_no_replay: str
     pub toast_cleared: str
+    pub flt_section_hide: str
+    pub flt_hide_err: str
+    pub flt_hide_connect: str
+    pub flt_section_only: str
+    pub flt_only_json: str
+    pub flt_only_tls: str
+    pub flt_section_status: str
+    pub flt_st_all: str
+    pub flt_st_2xx: str
+    pub flt_st_4xx5xx: str
+    pub flt_reset: str
+    pub upd_title: str
+    pub upd_check: str
+    pub upd_checking: str
+    pub upd_up_to_date: str
+    pub upd_available: str
+    pub upd_install: str
+    pub upd_downloading: str
+    pub upd_restarting: str
 }
 
 pub fn tr(lang: UiLang) -> Strings {
@@ -146,6 +165,25 @@ pub fn tr(lang: UiLang) -> Strings {
             toast_replaying: "Повторяю запрос..."
             toast_no_replay: "Нельзя повторить CONNECT"
             toast_cleared: "Очищено"
+            flt_section_hide: "Скрыть"
+            flt_hide_err: "Скрыть ошибки (ERR)"
+            flt_hide_connect: "Скрыть CONNECT-туннели"
+            flt_section_only: "Показать только"
+            flt_only_json: "Только JSON / API"
+            flt_only_tls: "Только расшифрованные TLS"
+            flt_section_status: "Статус ответа"
+            flt_st_all: "Все статусы"
+            flt_st_2xx: "Только 2xx (Успешные)"
+            flt_st_4xx5xx: "Только 4xx / 5xx"
+            flt_reset: "Сбросить фильтры"
+            upd_title: "Обновления"
+            upd_check: "Проверить"
+            upd_checking: "Проверяю..."
+            upd_up_to_date: "Актуальная версия"
+            upd_available: "Доступно обновление "
+            upd_install: "Обновить"
+            upd_downloading: "Скачиваю..."
+            upd_restarting: "Перезапуск..."
         }
         .En => Strings {
             sys_on: "On"
@@ -216,6 +254,25 @@ pub fn tr(lang: UiLang) -> Strings {
             toast_replaying: "Replaying..."
             toast_no_replay: "Cannot replay CONNECT"
             toast_cleared: "Cleared"
+            flt_section_hide: "Hide"
+            flt_hide_err: "Hide failed (ERR)"
+            flt_hide_connect: "Hide CONNECT tunnels"
+            flt_section_only: "Show only"
+            flt_only_json: "JSON / API only"
+            flt_only_tls: "Decrypted TLS only"
+            flt_section_status: "Status code"
+            flt_st_all: "All statuses"
+            flt_st_2xx: "2xx Success only"
+            flt_st_4xx5xx: "4xx / 5xx Errors only"
+            flt_reset: "Reset filters"
+            upd_title: "Updates"
+            upd_check: "Check"
+            upd_checking: "Checking..."
+            upd_up_to_date: "Up to date"
+            upd_available: "Update available: "
+            upd_install: "Install"
+            upd_downloading: "Downloading..."
+            upd_restarting: "Restarting..."
         }
     }
 }
