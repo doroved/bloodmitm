@@ -3,6 +3,7 @@
 /BloodMITM.app/
 /assets/AppIcon.iconset/
 /dist/
+/vendor/
 *.o
 *.dSYM/
 

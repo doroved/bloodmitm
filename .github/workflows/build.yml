@@ -1,0 +1,190 @@
+name: Build BloodMITM (macOS, Linux, Windows)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+env:
+  BLOOD_VERSION: "0.0.25"
+
+jobs:
+  build:
+    name: Build (${{ matrix.os_name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_name: macos-arm64
+            runner: macos-latest
+            artifact_name: BloodMITM-macos-arm64
+          - os_name: linux-x86_64
+            runner: ubuntu-latest
+            artifact_name: BloodMITM-linux-x86_64
+          - os_name: windows-x86_64
+            runner: windows-latest
+            artifact_name: BloodMITM-windows-x86_64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # ── Install Blood toolchain ───────────────────────────────────────────
+      - name: Install Blood (macOS / Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            ASSET="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          else
+            ASSET="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          fi
+          mkdir -p "$HOME/.blood-ci"
+          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ASSET}" -o /tmp/blood.tar.gz
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood-ci"
+          BLOOD_BIN="$(find "$HOME/.blood-ci" -type f -name blood | head -n 1)"
+          echo "$(dirname "$BLOOD_BIN")" >> "$GITHUB_PATH"
+          "$BLOOD_BIN" -V
+
+      - name: Install Blood (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:BLOOD_VERSION
+          $url = "https://github.com/anomalyco/blood/releases/download/v$ver/blood-$ver-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\blood.zip"
+          Expand-Archive -Path "$env:TEMP\blood.zip" -DestinationPath "$env:USERPROFILE\.blood-ci" -Force
+          $exe = Get-ChildItem -Path "$env:USERPROFILE\.blood-ci" -Filter "blood.exe" -Recurse | Select-Object -First 1
+          $dir = $exe.Directory.FullName
+          $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & $exe.FullName -V
+
+      # ── Install platform dependencies (OpenSSL 3 + GUI libs) ──────────────
+      - name: Install OpenSSL 3 (macOS)
+        if: runner.os == 'macOS'
+        run: brew install openssl@3
+
+      - name: Install OpenSSL 3 & GUI dev libs (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libssl-dev pkg-config libx11-dev libxkbcommon-dev libwayland-dev libvulkan-dev libgl-dev libfontconfig1-dev
+
+      - name: Stage OpenSSL 3 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ossl = "C:\Program Files\OpenSSL-Win64"
+          if (-not (Test-Path "$ossl\include\openssl\ssl.h")) {
+            choco install openssl --no-progress -y
+          }
+          New-Item -ItemType Directory -Force -Path "vendor\openssl\include", "vendor\openssl\lib" | Out-Null
+          Copy-Item -Recurse -Force "$ossl\include\*" "vendor\openssl\include\"
+          $libCandidates = @(
+            "$ossl\lib\VC\x64\MD",
+            "$ossl\lib\VC\x64\MT",
+            "$ossl\lib"
+          )
+          $libDir = $libCandidates | Where-Object { Test-Path "$_\libssl.lib" } | Select-Object -First 1
+          if (-not $libDir) { throw "Could not locate libssl.lib under $ossl" }
+          Copy-Item -Force "$libDir\libssl.lib" "vendor\openssl\lib\"
+          Copy-Item -Force "$libDir\libcrypto.lib" "vendor\openssl\lib\"
+
+      # ── Build & Package ───────────────────────────────────────────────────
+      - name: Build & Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          blood build --release -o BloodMITM
+          mkdir -p BloodMITM.app/Contents/MacOS BloodMITM.app/Contents/Resources
+          cp BloodMITM BloodMITM.app/Contents/MacOS/BloodMITM
+          cp assets/AppIcon.icns BloodMITM.app/Contents/Resources/AppIcon.icns
+          cat > BloodMITM.app/Contents/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>BloodMITM</string>
+            <key>CFBundleDisplayName</key><string>BloodMITM</string>
+            <key>CFBundleIdentifier</key><string>dev.doroved.bloodmitm</string>
+            <key>CFBundleVersion</key><string>0.1.0</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleExecutable</key><string>BloodMITM</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          codesign --force --deep --sign - BloodMITM.app
+          codesign -v --strict BloodMITM.app
+          mkdir -p dist
+          tar -czf dist/BloodMITM-macos-arm64.tar.gz BloodMITM.app
+          (cd dist && shasum -a 256 BloodMITM-macos-arm64.tar.gz > SHA256SUMS-macos.txt)
+
+      - name: Build & Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          blood build --release -o BloodMITM
+          mkdir -p dist
+          tar -czf dist/BloodMITM-linux-x86_64.tar.gz BloodMITM
+          (cd dist && sha256sum BloodMITM-linux-x86_64.tar.gz > SHA256SUMS-linux.txt)
+
+      - name: Build & Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          blood build --release -o BloodMITM.exe
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path BloodMITM.exe -DestinationPath dist\BloodMITM-windows-x86_64.zip -Force
+          $hash = (Get-FileHash dist\BloodMITM-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+          "$hash  BloodMITM-windows-x86_64.zip" | Out-File -FilePath dist\SHA256SUMS-windows.txt -Encoding ascii
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: dist/*
+          retention-days: 14
+
+  # ── Automated GitHub Release (commented out — uncomment when ready to publish releases) ──
+  # release:
+  #   name: Create GitHub Release
+  #   needs: build
+  #   if: startsWith(github.ref, 'refs/tags/v')
+  #   runs-on: ubuntu-latest
+  #   permissions:
+  #     contents: write
+  #   steps:
+  #     - name: Download all artifacts
+  #       uses: actions/download-artifact@v4
+  #       with:
+  #         path: release-files
+  #         merge-multiple: true
+  #
+  #     - name: Combine SHA256SUMS
+  #       run: |
+  #         cat release-files/SHA256SUMS-*.txt > release-files/SHA256SUMS.txt
+  #         rm -f release-files/SHA256SUMS-*.txt
+  #
+  #     # Optional: Ed25519 sign macOS archive if ED25519_PRIVATE_KEY secret is configured
+  #     # - name: Sign macOS release with Ed25519
+  #     #   if: ${{ secrets.ED25519_PRIVATE_KEY != '' }}
+  #     #   env:
+  #     #     KEY: ${{ secrets.ED25519_PRIVATE_KEY }}
+  #     #   run: |
+  #     #     printf '%s\n' "$KEY" > /tmp/ed25519.pem
+  #     #     openssl pkeyutl -sign -inkey /tmp/ed25519.pem -rawin \
+  #     #       -in release-files/BloodMITM-macos-arm64.tar.gz \
+  #     #       -out release-files/BloodMITM-macos-arm64.tar.gz.sig
+  #     #     rm -f /tmp/ed25519.pem
+  #
+  #     - name: Publish GitHub Release
+  #       uses: softprops/action-gh-release@v2
+  #       with:
+  #         files: release-files/*
+  #         generate_release_notes: true

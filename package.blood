@@ -15,5 +15,18 @@ Package {
             frameworks: ["AppKit", "Foundation", "CoreGraphics"]
             ld_flags: ["-L/opt/homebrew/lib", "-Wl,-rpath,/opt/homebrew/lib"]
         }
+        linux: Link {
+            c_sources: ["c/proxy.c", "c/icon_posix.c", "c/updater.c"]
+            c_flags: ["-std=gnu17", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter"]
+            libs: ["ssl", "crypto"]
+            ld_flags: ["-pthread"]
+        }
+        windows: Link {
+            c_sources: ["c/proxy.c", "c/icon_posix.c", "c/updater.c"]
+            include_dirs: ["vendor/openssl/include"]
+            lib_dirs: ["vendor/openssl/lib"]
+            c_flags: ["-O2", "-Wno-unused-parameter"]
+            libs: ["libssl", "libcrypto", "ws2_32", "iphlpapi", "wininet", "advapi32", "crypt32"]
+        }
     }
 }

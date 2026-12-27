@@ -1288,7 +1288,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn prefs_path() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    let home = std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "/tmp")
     "${home}/.bloodmitm/prefs.txt"
 }
 

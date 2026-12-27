@@ -2,28 +2,14 @@
 // Generates a local Root CA (~/.bloodmitm/ca.crt) and dynamically signs leaf
 // certificates per hostname using OpenSSL 3 (EC P-256) for instant TLS handshakes.
 
-#include <arpa/inet.h>
-#include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
+#include "compat.h"
+#ifdef __APPLE__
 #include <libproc.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <pthread.h>
-#include <signal.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <strings.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/time.h>
-#include <sys/wait.h>
-#include <time.h>
-#include <unistd.h>
+#endif
+#ifdef _WIN32
+#include <iphlpapi.h>
+#include <wininet.h>
+#endif
 
 #include <openssl/bn.h>
 #include <openssl/err.h>
@@ -107,25 +93,25 @@ typedef struct {
 } ClientArg;
 
 static uint32_t classify_proc(const char *name, const char *path) {
-    if (strcasestr(name, "curl") || strcasestr(name, "wget") || strcasestr(name, "python") ||
-        strcasestr(name, "node") || strcasestr(name, "ruby") || strcasestr(name, "go") ||
-        strcasestr(name, "http") || strcasestr(name, "zsh") || strcasestr(name, "bash") ||
-        strcasestr(name, "git") || strcasestr(name, "cargo") || strcasestr(name, "blood")) {
+    if (bm_strcasestr(name, "curl") || bm_strcasestr(name, "wget") || bm_strcasestr(name, "python") ||
+        bm_strcasestr(name, "node") || bm_strcasestr(name, "ruby") || bm_strcasestr(name, "go") ||
+        bm_strcasestr(name, "http") || bm_strcasestr(name, "zsh") || bm_strcasestr(name, "bash") ||
+        bm_strcasestr(name, "git") || bm_strcasestr(name, "cargo") || bm_strcasestr(name, "blood")) {
         return 2; // CLI
     }
-    if (strcasestr(name, "Ardia") || strcasestr(name, "Safari") || strcasestr(name, "Chrome") ||
-        strcasestr(name, "Chromium") || strcasestr(name, "Firefox") || strcasestr(name, "Arc") ||
-        strcasestr(name, "Brave") || strcasestr(name, "Edge") || strcasestr(name, "Opera") ||
-        strcasestr(name, "WebKit")) {
+    if (bm_strcasestr(name, "Ardia") || bm_strcasestr(name, "Safari") || bm_strcasestr(name, "Chrome") ||
+        bm_strcasestr(name, "Chromium") || bm_strcasestr(name, "Firefox") || bm_strcasestr(name, "Arc") ||
+        bm_strcasestr(name, "Brave") || bm_strcasestr(name, "Edge") || bm_strcasestr(name, "Opera") ||
+        bm_strcasestr(name, "WebKit")) {
         return 1; // Browser
     }
-    if (strcasestr(name, "Antigravity") || strcasestr(name, "Code") || strcasestr(name, "Cursor") ||
-        strcasestr(name, "Zed") || strcasestr(name, "Xcode") || strcasestr(name, "opencode") ||
-        strcasestr(name, "IntelliJ") || strcasestr(name, "PyCharm")) {
+    if (bm_strcasestr(name, "Antigravity") || bm_strcasestr(name, "Code") || bm_strcasestr(name, "Cursor") ||
+        bm_strcasestr(name, "Zed") || bm_strcasestr(name, "Xcode") || bm_strcasestr(name, "opencode") ||
+        bm_strcasestr(name, "IntelliJ") || bm_strcasestr(name, "PyCharm")) {
         return 3; // IDE / Dev
     }
-    if (strcasestr(name, "nsurl") || strcasestr(name, "cloudd") || strcasestr(name, "trustd") ||
-        strcasestr(path, "/System/") || strcasestr(path, "/usr/libexec/")) {
+    if (bm_strcasestr(name, "nsurl") || bm_strcasestr(name, "cloudd") || bm_strcasestr(name, "trustd") ||
+        bm_strcasestr(path, "/System/") || bm_strcasestr(path, "/usr/libexec/")) {
         return 4; // System daemon
     }
     return 5; // Desktop App
@@ -136,6 +122,7 @@ static void find_client_proc(uint16_t client_port, uint16_t proxy_port, ProcInfo
     snprintf(out->name, sizeof(out->name), "unknown");
     if (client_port == 0) return;
 
+#ifdef __APPLE__
     int my_pid = getpid();
     int npids = proc_listallpids(NULL, 0);
     if (npids <= 0) return;
@@ -208,6 +195,40 @@ static void find_client_proc(uint16_t client_port, uint16_t proxy_port, ProcInfo
         }
     }
     free(pids);
+#elif defined(_WIN32)
+    DWORD sz = 0;
+    GetExtendedTcpTable(NULL, &sz, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0);
+    if (sz == 0) return;
+    MIB_TCPTABLE_OWNER_PID *tbl = (MIB_TCPTABLE_OWNER_PID *)malloc(sz);
+    if (!tbl) return;
+    if (GetExtendedTcpTable(tbl, &sz, FALSE, AF_INET, TCP_TABLE_OWNER_PID_CONNECTIONS, 0) == NO_ERROR) {
+        DWORD want_lp = htons(client_port);
+        DWORD want_rp = htons(proxy_port);
+        for (DWORD i = 0; i < tbl->dwNumEntries; i++) {
+            if ((tbl->table[i].dwLocalPort & 0xFFFF) == want_lp &&
+                (tbl->table[i].dwRemotePort & 0xFFFF) == want_rp) {
+                DWORD pid = tbl->table[i].dwOwningPid;
+                out->pid = (uint32_t)pid;
+                HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                if (hp) {
+                    char path[MAX_PATH] = {0};
+                    DWORD plen = sizeof(path);
+                    if (QueryFullProcessImageNameA(hp, 0, path, &plen)) {
+                        const char *base = strrchr(path, '\\');
+                        snprintf(out->name, sizeof(out->name), "%s", base ? base + 1 : path);
+                        out->kind = classify_proc(out->name, path);
+                    }
+                    CloseHandle(hp);
+                }
+                break;
+            }
+        }
+    }
+    free(tbl);
+#else
+    (void)proxy_port;
+    out->kind = 5;
+#endif
 }
 
 typedef struct {
@@ -255,9 +276,7 @@ static CertEntry g_cert_cache[BP_MAX_CERTS];
 static size_t g_cert_count = 0;
 
 static uint64_t now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)(ts.tv_nsec / 1000000ull);
+    return bm_now_ms();
 }
 
 static void buf_free(Buf *b) {
@@ -309,7 +328,7 @@ static uint64_t record_exchange(Exchange *src) {
     }
     time_t now = time(NULL);
     struct tm tm_now;
-    localtime_r(&now, &tm_now);
+    bm_localtime(&now, &tm_now);
     snprintf(src->time_str, sizeof(src->time_str), "%02d:%02d:%02d", tm_now.tm_hour, tm_now.tm_min, tm_now.tm_sec);
     pthread_mutex_lock(&g_lock);
     uint64_t id = g_next_id++;
@@ -375,11 +394,11 @@ static bool init_root_ca(void) {
         return true;
     }
 
-    const char *home = getenv("HOME");
+    const char *home = bm_home_dir();
     if (!home) home = "/tmp";
     char dir[1024], key_path[1024];
     snprintf(dir, sizeof(dir), "%s/.bloodmitm", home);
-    mkdir(dir, 0700);
+    bm_mkdir(dir);
     snprintf(g_ca_path, sizeof(g_ca_path), "%s/ca.crt", dir);
     snprintf(key_path, sizeof(key_path), "%s/ca.key", dir);
 
@@ -436,7 +455,7 @@ static bool init_root_ca(void) {
     FILE *out_c = fopen(g_ca_path, "w");
     if (out_c) { PEM_write_X509(out_c, cert); fclose(out_c); }
     FILE *out_k = fopen(key_path, "w");
-    if (out_k) { chmod(key_path, 0600); PEM_write_PrivateKey(out_k, pkey, NULL, NULL, 0, NULL, NULL); fclose(out_k); }
+    if (out_k) { bm_chmod_600(key_path); PEM_write_PrivateKey(out_k, pkey, NULL, NULL, 0, NULL, NULL); fclose(out_k); }
 
     g_ca_cert = cert;
     g_ca_key = pkey;
@@ -523,7 +542,7 @@ static bool get_leaf_cert(const char *host, X509 **out_cert, EVP_PKEY **out_key)
 static ssize_t conn_read(Conn *c, void *buf, size_t n) {
     if (c->ssl) return SSL_read(c->ssl, buf, (int)n);
     for (;;) {
-        ssize_t r = read(c->fd, buf, n);
+        ssize_t r = recv(c->fd, (char *)buf, (int)n, 0);
         if (r < 0 && errno == EINTR) continue;
         return r;
     }
@@ -533,7 +552,7 @@ static bool conn_write_all(Conn *c, const void *buf, size_t n) {
     const char *p = (const char *)buf;
     size_t sent = 0;
     while (sent < n) {
-        ssize_t w = c->ssl ? SSL_write(c->ssl, p + sent, (int)(n - sent)) : write(c->fd, p + sent, n - sent);
+        ssize_t w = c->ssl ? SSL_write(c->ssl, p + sent, (int)(n - sent)) : send(c->fd, p + sent, (int)(n - sent), 0);
         if (w < 0 && !c->ssl && errno == EINTR) continue;
         if (w <= 0) return false;
         sent += (size_t)w;
@@ -542,11 +561,7 @@ static bool conn_write_all(Conn *c, const void *buf, size_t n) {
 }
 
 static void set_timeouts(int fd, int sec) {
-    struct timeval tv = { .tv_sec = sec, .tv_usec = 0 };
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    bm_set_sock_timeout(fd, sec);
 }
 
 static int connect_tcp_raw(const char *host, uint16_t port) {
@@ -558,11 +573,11 @@ static int connect_tcp_raw(const char *host, uint16_t port) {
     if (getaddrinfo(host, port_s, &hints, &res) != 0 || !res) return -1;
     int fd = -1;
     for (struct addrinfo *p = res; p; p = p->ai_next) {
-        fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+        fd = (int)socket(p->ai_family, p->ai_socktype, p->ai_protocol);
         if (fd < 0) continue;
         set_timeouts(fd, 8);
-        if (connect(fd, p->ai_addr, p->ai_addrlen) == 0) break;
-        close(fd);
+        if (connect(fd, p->ai_addr, (int)p->ai_addrlen) == 0) break;
+        bm_close_sock(fd);
         fd = -1;
     }
     freeaddrinfo(res);
@@ -572,7 +587,7 @@ static int connect_tcp_raw(const char *host, uint16_t port) {
 static bool read_exact_fd(int fd, uint8_t *buf, size_t n) {
     size_t got = 0;
     while (got < n) {
-        ssize_t r = read(fd, buf + got, n - got);
+        ssize_t r = recv(fd, (char *)(buf + got), (int)(n - got), 0);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) return false;
         got += (size_t)r;
@@ -588,12 +603,12 @@ static int connect_via_http_proxy(const char *up_host, uint16_t up_port, const c
                      "CONNECT %s:%u HTTP/1.1\r\nHost: %s:%u\r\nProxy-Connection: Keep-Alive\r\n\r\n",
                      target_host, (unsigned)target_port, target_host, (unsigned)target_port);
     Conn c = { .fd = fd, .ssl = NULL };
-    if (n <= 0 || !conn_write_all(&c, req, (size_t)n)) { close(fd); return -1; }
+    if (n <= 0 || !conn_write_all(&c, req, (size_t)n)) { bm_close_sock(fd); return -1; }
     char resp[2048];
     size_t used = 0;
     bool done = false;
     while (used + 1 < sizeof(resp)) {
-        ssize_t r = read(fd, resp + used, 1);
+        ssize_t r = recv(fd, resp + used, 1, 0);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) break;
         used += (size_t)r;
@@ -601,7 +616,7 @@ static int connect_via_http_proxy(const char *up_host, uint16_t up_port, const c
         if (used >= 4 && memcmp(resp + used - 4, "\r\n\r\n", 4) == 0) { done = true; break; }
     }
     if (!done || used < 12 || atoi(resp + 9) != 200) {
-        close(fd);
+        bm_close_sock(fd);
         return -1;
     }
     return fd;
@@ -616,7 +631,7 @@ static int connect_via_socks5_proxy(const char *up_host, uint16_t up_port, const
     uint8_t greet[3] = { 0x05, 0x01, 0x00 };
     uint8_t rep[2] = {0};
     if (!conn_write_all(&c, greet, 3) || !read_exact_fd(fd, rep, 2) || rep[0] != 0x05 || rep[1] != 0x00) {
-        close(fd);
+        bm_close_sock(fd);
         return -1;
     }
     uint8_t req[300];
@@ -632,7 +647,7 @@ static int connect_via_socks5_proxy(const char *up_host, uint16_t up_port, const
     req[pos++] = (uint8_t)(target_port & 0xff);
     uint8_t hdr[4] = {0};
     if (!conn_write_all(&c, req, pos) || !read_exact_fd(fd, hdr, 4) || hdr[0] != 0x05 || hdr[1] != 0x00) {
-        close(fd);
+        bm_close_sock(fd);
         return -1;
     }
     size_t skip = 0;
@@ -640,14 +655,14 @@ static int connect_via_socks5_proxy(const char *up_host, uint16_t up_port, const
     else if (hdr[3] == 0x04) skip = 16 + 2;
     else if (hdr[3] == 0x03) {
         uint8_t dlen = 0;
-        if (!read_exact_fd(fd, &dlen, 1)) { close(fd); return -1; }
+        if (!read_exact_fd(fd, &dlen, 1)) { bm_close_sock(fd); return -1; }
         skip = (size_t)dlen + 2;
     } else {
-        close(fd);
+        bm_close_sock(fd);
         return -1;
     }
     uint8_t trash[260];
-    if (skip > sizeof(trash) || !read_exact_fd(fd, trash, skip)) { close(fd); return -1; }
+    if (skip > sizeof(trash) || !read_exact_fd(fd, trash, skip)) { bm_close_sock(fd); return -1; }
     return fd;
 }
 
@@ -981,7 +996,7 @@ static bool handle_http_exchange(Conn *client, Conn *upstream, bool is_https, co
         conn_write_all(client, err, strlen(err));
     }
 
-    if (own_up.fd >= 0) close(own_up.fd);
+    if (own_up.fd >= 0) bm_close_sock(own_up.fd);
     buf_free(&req_h);
     buf_free(&req_b);
     buf_free(&res_h);
@@ -1002,13 +1017,13 @@ static void tunnel_raw(int a, int b) {
         int rc = select(mx, &rfds, NULL, NULL, &tv);
         if (rc <= 0) break;
         if (FD_ISSET(a, &rfds)) {
-            ssize_t r = read(a, buf, sizeof(buf));
+            ssize_t r = recv(a, buf, (int)sizeof(buf), 0);
             if (r <= 0) break;
             Conn cb = { .fd = b, .ssl = NULL };
             if (!conn_write_all(&cb, buf, (size_t)r)) break;
         }
         if (FD_ISSET(b, &rfds)) {
-            ssize_t r = read(b, buf, sizeof(buf));
+            ssize_t r = recv(b, buf, (int)sizeof(buf), 0);
             if (r <= 0) break;
             Conn ca = { .fd = a, .ssl = NULL };
             if (!conn_write_all(&ca, buf, (size_t)r)) break;
@@ -1069,7 +1084,7 @@ static void handle_connect(int client_fd, const char *target, const ProcInfo *pr
     const char *ok = "HTTP/1.1 200 Connection Established\r\n\r\n";
     Conn c_plain = { .fd = client_fd, .ssl = NULL };
     if (!conn_write_all(&c_plain, ok, strlen(ok))) {
-        close(up_fd);
+        bm_close_sock(up_fd);
         return;
     }
 
@@ -1092,14 +1107,14 @@ static void handle_connect(int client_fd, const char *target, const ProcInfo *pr
         ex.decrypted = 0;
         ex.duration_ms = (uint32_t)(now_ms() - t0);
         record_exchange(&ex);
-        close(up_fd);
+        bm_close_sock(up_fd);
         return;
     }
 
     X509 *leaf = NULL;
     EVP_PKEY *key = NULL;
     if (!get_leaf_cert(host, &leaf, &key)) {
-        close(up_fd);
+        bm_close_sock(up_fd);
         return;
     }
 
@@ -1108,7 +1123,7 @@ static void handle_connect(int client_fd, const char *target, const ProcInfo *pr
     if (!srv_ctx || !cli_ctx) {
         if (srv_ctx) SSL_CTX_free(srv_ctx);
         if (cli_ctx) SSL_CTX_free(cli_ctx);
-        close(up_fd);
+        bm_close_sock(up_fd);
         return;
     }
 
@@ -1172,7 +1187,7 @@ static void handle_connect(int client_fd, const char *target, const ProcInfo *pr
     SSL_free(cli_ssl);
     SSL_CTX_free(srv_ctx);
     SSL_CTX_free(cli_ctx);
-    close(up_fd);
+    bm_close_sock(up_fd);
 }
 
 static void *client_thread(void *arg) {
@@ -1194,14 +1209,14 @@ static void *client_thread(void *arg) {
             buf_free(&h);
             buf_free(&b);
             handle_connect(fd, target, &proc);
-            close(fd);
+            bm_close_sock(fd);
             return NULL;
         }
         handle_http_exchange(&c, NULL, false, NULL, 80, &h, &b, &proc);
     }
     buf_free(&h);
     buf_free(&b);
-    close(fd);
+    bm_close_sock(fd);
     return NULL;
 }
 
@@ -1210,15 +1225,15 @@ static void *accept_loop(void *arg) {
     while (g_running) {
         struct sockaddr_in ca;
         socklen_t clen = sizeof(ca);
-        int cfd = accept(g_listen_fd, (struct sockaddr *)&ca, &clen);
+        int cfd = (int)accept(g_listen_fd, (struct sockaddr *)&ca, &clen);
         if (cfd < 0) {
             if (errno == EINTR) continue;
             if (!g_running) break;
-            usleep(10000);
+            bm_sleep_ms(10);
             continue;
         }
         ClientArg *carg = malloc(sizeof(ClientArg));
-        if (!carg) { close(cfd); continue; }
+        if (!carg) { bm_close_sock(cfd); continue; }
         carg->fd = cfd;
         carg->peer_port = ntohs(ca.sin_port);
         pthread_t th;
@@ -1227,7 +1242,7 @@ static void *accept_loop(void *arg) {
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
         if (pthread_create(&th, &attr, client_thread, carg) != 0) {
             free(carg);
-            close(cfd);
+            bm_close_sock(cfd);
         }
         pthread_attr_destroy(&attr);
     }
@@ -1293,7 +1308,7 @@ static void *replay_thread(void *arg) {
             record_exchange(&ex);
             SSL_free(ssl);
             SSL_CTX_free(ctx);
-            close(fd);
+            bm_close_sock(fd);
             goto cleanup;
         }
         up.ssl = ssl;
@@ -1327,7 +1342,7 @@ static void *replay_thread(void *arg) {
     buf_free(&res_b);
     if (ssl) { SSL_shutdown(ssl); SSL_free(ssl); }
     if (ctx) SSL_CTX_free(ctx);
-    close(fd);
+    bm_close_sock(fd);
 
 cleanup:
     free(job->req_headers);
@@ -1338,6 +1353,7 @@ cleanup:
 
 // ── Public FFI API for Blood ────────────────────────────────────────────────
 
+#ifdef __APPLE__
 static int run_cmd_wait(char *const argv[]) {
     pid_t pid = fork();
     if (pid < 0) return -1;
@@ -1355,74 +1371,6 @@ static int run_cmd_wait(char *const argv[]) {
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     return (WIFEXITED(st) && WEXITSTATUS(st) == 0) ? 0 : 1;
-}
-
-static void check_ca_installed_sync(void) {
-    const char *home = getenv("HOME");
-    if (!home) return;
-    char kc[1024];
-    snprintf(kc, sizeof(kc), "%s/Library/Keychains/login.keychain-db", home);
-    char *argv[] = { "/usr/bin/security", "find-certificate", "-c", "BloodMITM Local Root CA", kc, NULL };
-    if (run_cmd_wait(argv) == 0) g_ca_status = 2;
-    else g_ca_status = 0;
-}
-
-static void *install_ca_thread(void *arg) {
-    (void)arg;
-    const char *home = getenv("HOME");
-    if (!home || !g_ca_path[0]) { g_ca_status = 3; return NULL; }
-    char kc[1024];
-    snprintf(kc, sizeof(kc), "%s/Library/Keychains/login.keychain-db", home);
-    char *argv[] = { "/usr/bin/security", "add-trusted-cert", "-r", "trustRoot", "-k", kc, g_ca_path, NULL };
-    g_ca_status = (run_cmd_wait(argv) == 0) ? 2 : 3;
-    return NULL;
-}
-
-static void *remove_ca_thread(void *arg) {
-    (void)arg;
-    const char *home = getenv("HOME");
-    if (!home) { g_ca_status = 3; return NULL; }
-    char kc[1024];
-    snprintf(kc, sizeof(kc), "%s/Library/Keychains/login.keychain-db", home);
-    char *argv[] = { "/usr/bin/security", "delete-certificate", "-c", "BloodMITM Local Root CA", kc, NULL };
-    run_cmd_wait(argv);
-    check_ca_installed_sync();
-    return NULL;
-}
-
-uint32_t bp_ca_status(void) { return g_ca_status; }
-
-uint32_t bp_install_ca(void) {
-    if (g_ca_status == 1) return 1;
-    if (!init_root_ca()) { g_ca_status = 3; return 0; }
-    g_ca_status = 1;
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&th, &attr, install_ca_thread, NULL) != 0) {
-        g_ca_status = 3;
-        pthread_attr_destroy(&attr);
-        return 0;
-    }
-    pthread_attr_destroy(&attr);
-    return 1;
-}
-
-uint32_t bp_remove_ca(void) {
-    if (g_ca_status == 1) return 0;
-    g_ca_status = 1;
-    pthread_t th;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    if (pthread_create(&th, &attr, remove_ca_thread, NULL) != 0) {
-        g_ca_status = 3;
-        pthread_attr_destroy(&attr);
-        return 0;
-    }
-    pthread_attr_destroy(&attr);
-    return 1;
 }
 
 static bool run_cmd_capture(char *const argv[], char *out, size_t cap) {
@@ -1456,6 +1404,39 @@ static bool run_cmd_capture(char *const argv[], char *out, size_t cap) {
     int st = 0;
     while (waitpid(pid, &st, 0) < 0 && errno == EINTR) {}
     return WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+static void check_ca_installed_sync(void) {
+    const char *home = bm_home_dir();
+    if (!home) return;
+    char kc[1024];
+    snprintf(kc, sizeof(kc), "%s/Library/Keychains/login.keychain-db", home);
+    char *argv[] = { "/usr/bin/security", "find-certificate", "-c", "BloodMITM Local Root CA", kc, NULL };
+    if (run_cmd_wait(argv) == 0) g_ca_status = 2;
+    else g_ca_status = 0;
+}
+
+static void *install_ca_thread(void *arg) {
+    (void)arg;
+    const char *home = bm_home_dir();
+    if (!home || !g_ca_path[0]) { g_ca_status = 3; return NULL; }
+    char kc[1024];
+    snprintf(kc, sizeof(kc), "%s/Library/Keychains/login.keychain-db", home);
+    char *argv[] = { "/usr/bin/security", "add-trusted-cert", "-r", "trustRoot", "-k", kc, g_ca_path, NULL };
+    g_ca_status = (run_cmd_wait(argv) == 0) ? 2 : 3;
+    return NULL;
+}
+
+static void *remove_ca_thread(void *arg) {
+    (void)arg;
+    const char *home = bm_home_dir();
+    if (!home) { g_ca_status = 3; return NULL; }
+    char kc[1024];
+    snprintf(kc, sizeof(kc), "%s/Library/Keychains/login.keychain-db", home);
+    char *argv[] = { "/usr/bin/security", "delete-certificate", "-c", "BloodMITM Local Root CA", kc, NULL };
+    run_cmd_wait(argv);
+    check_ca_installed_sync();
+    return NULL;
 }
 
 static void detect_network_service(void) {
@@ -1565,6 +1546,196 @@ static void *sys_proxy_set_thread(void *arg) {
         check_sys_proxy_sync();
     }
     return NULL;
+}
+#elif defined(_WIN32)
+static void check_ca_installed_sync(void) {
+    FILE *fp = popen("certutil -user -store Root \"BloodMITM Local Root CA\" 2>NUL", "r");
+    if (!fp) { g_ca_status = 0; return; }
+    char buf[256];
+    bool found = false;
+    while (fgets(buf, sizeof(buf), fp)) {
+        if (strstr(buf, "BloodMITM Local Root CA")) found = true;
+    }
+    int rc = pclose(fp);
+    g_ca_status = (rc == 0 && found) ? 2 : 0;
+}
+
+static void *install_ca_thread(void *arg) {
+    (void)arg;
+    if (!g_ca_path[0]) { g_ca_status = 3; return NULL; }
+    char cmd[1280];
+    snprintf(cmd, sizeof(cmd), "certutil -user -addstore Root \"%s\" >NUL 2>&1", g_ca_path);
+    g_ca_status = (system(cmd) == 0) ? 2 : 3;
+    return NULL;
+}
+
+static void *remove_ca_thread(void *arg) {
+    (void)arg;
+    system("certutil -user -delstore Root \"BloodMITM Local Root CA\" >NUL 2>&1");
+    check_ca_installed_sync();
+    return NULL;
+}
+
+static void detect_network_service(void) {
+    pthread_mutex_lock(&g_sys_lock);
+    snprintf(g_net_service, sizeof(g_net_service), "Windows");
+    pthread_mutex_unlock(&g_sys_lock);
+}
+
+static void check_sys_proxy_sync(void) {
+    HKEY hk = NULL;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", 0, KEY_READ, &hk) != ERROR_SUCCESS) {
+        g_sys_proxy_status = 0;
+        return;
+    }
+    DWORD en = 0, esz = sizeof(en);
+    RegQueryValueExA(hk, "ProxyEnable", NULL, NULL, (LPBYTE)&en, &esz);
+    char srv[256] = {0};
+    DWORD ssz = sizeof(srv);
+    RegQueryValueExA(hk, "ProxyServer", NULL, NULL, (LPBYTE)srv, &ssz);
+    RegCloseKey(hk);
+    if (!en) { g_sys_proxy_status = 0; return; }
+    char want[64];
+    snprintf(want, sizeof(want), "127.0.0.1:%u", (unsigned)g_port);
+    g_sys_proxy_status = strstr(srv, want) ? 2 : 3;
+}
+
+static void disable_sys_proxy_sync(void) {
+    HKEY hk = NULL;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", 0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+        DWORD zero = 0;
+        RegSetValueExA(hk, "ProxyEnable", 0, REG_DWORD, (const BYTE *)&zero, sizeof(zero));
+        RegCloseKey(hk);
+        InternetSetOptionA(NULL, INTERNET_OPTION_SETTINGS_CHANGED, NULL, 0);
+        InternetSetOptionA(NULL, INTERNET_OPTION_REFRESH, NULL, 0);
+    }
+    g_we_enabled_sys_proxy = 0;
+}
+
+static void *sys_proxy_set_thread(void *arg) {
+    int enable = (int)(intptr_t)arg;
+    if (enable) {
+        HKEY hk = NULL;
+        if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings", 0, KEY_SET_VALUE, &hk) == ERROR_SUCCESS) {
+            DWORD one = 1;
+            char srv[64];
+            snprintf(srv, sizeof(srv), "127.0.0.1:%u", (unsigned)g_port);
+            RegSetValueExA(hk, "ProxyServer", 0, REG_SZ, (const BYTE *)srv, (DWORD)strlen(srv) + 1);
+            RegSetValueExA(hk, "ProxyEnable", 0, REG_DWORD, (const BYTE *)&one, sizeof(one));
+            RegCloseKey(hk);
+            InternetSetOptionA(NULL, INTERNET_OPTION_SETTINGS_CHANGED, NULL, 0);
+            InternetSetOptionA(NULL, INTERNET_OPTION_REFRESH, NULL, 0);
+            g_we_enabled_sys_proxy = 1;
+        }
+        check_sys_proxy_sync();
+    } else {
+        disable_sys_proxy_sync();
+        check_sys_proxy_sync();
+    }
+    return NULL;
+}
+#else
+// Linux: GNOME gsettings system proxy + user CA status
+static void check_ca_installed_sync(void) {
+    struct stat st;
+    g_ca_status = (stat("/usr/local/share/ca-certificates/bloodmitm.crt", &st) == 0) ? 2 : 0;
+}
+
+static void *install_ca_thread(void *arg) {
+    (void)arg;
+    g_ca_status = 3; // Requires sudo update-ca-certificates on Linux
+    return NULL;
+}
+
+static void *remove_ca_thread(void *arg) {
+    (void)arg;
+    check_ca_installed_sync();
+    return NULL;
+}
+
+static void detect_network_service(void) {
+    pthread_mutex_lock(&g_sys_lock);
+    snprintf(g_net_service, sizeof(g_net_service), "Linux");
+    pthread_mutex_unlock(&g_sys_lock);
+}
+
+static void check_sys_proxy_sync(void) {
+    FILE *fp = popen("gsettings get org.gnome.system.proxy mode 2>/dev/null", "r");
+    if (!fp) { g_sys_proxy_status = 0; return; }
+    char mode[64] = {0};
+    if (fgets(mode, sizeof(mode), fp)) {}
+    pclose(fp);
+    if (!strstr(mode, "manual")) { g_sys_proxy_status = 0; return; }
+    FILE *fp2 = popen("gsettings get org.gnome.system.proxy.http port 2>/dev/null", "r");
+    uint32_t p = 0;
+    if (fp2) {
+        char pb[32] = {0};
+        if (fgets(pb, sizeof(pb), fp2)) p = (uint32_t)atoi(pb);
+        pclose(fp2);
+    }
+    g_sys_proxy_status = (p == g_port) ? 2 : 3;
+}
+
+static void disable_sys_proxy_sync(void) {
+    int _r = system("gsettings set org.gnome.system.proxy mode 'none' >/dev/null 2>&1");
+    (void)_r;
+    g_we_enabled_sys_proxy = 0;
+}
+
+static void *sys_proxy_set_thread(void *arg) {
+    int enable = (int)(intptr_t)arg;
+    if (enable) {
+        char cmd[512];
+        snprintf(cmd, sizeof(cmd),
+                 "gsettings set org.gnome.system.proxy.http host '127.0.0.1' && "
+                 "gsettings set org.gnome.system.proxy.http port %u && "
+                 "gsettings set org.gnome.system.proxy.https host '127.0.0.1' && "
+                 "gsettings set org.gnome.system.proxy.https port %u && "
+                 "gsettings set org.gnome.system.proxy mode 'manual' >/dev/null 2>&1",
+                 (unsigned)g_port, (unsigned)g_port);
+        if (system(cmd) == 0) g_we_enabled_sys_proxy = 1;
+        check_sys_proxy_sync();
+    } else {
+        disable_sys_proxy_sync();
+        check_sys_proxy_sync();
+    }
+    return NULL;
+}
+#endif
+
+uint32_t bp_ca_status(void) { return g_ca_status; }
+
+uint32_t bp_install_ca(void) {
+    if (g_ca_status == 1) return 1;
+    if (!init_root_ca()) { g_ca_status = 3; return 0; }
+    g_ca_status = 1;
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &attr, install_ca_thread, NULL) != 0) {
+        g_ca_status = 3;
+        pthread_attr_destroy(&attr);
+        return 0;
+    }
+    pthread_attr_destroy(&attr);
+    return 1;
+}
+
+uint32_t bp_remove_ca(void) {
+    if (g_ca_status == 1) return 0;
+    g_ca_status = 1;
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &attr, remove_ca_thread, NULL) != 0) {
+        g_ca_status = 3;
+        pthread_attr_destroy(&attr);
+        return 0;
+    }
+    pthread_attr_destroy(&attr);
+    return 1;
 }
 
 static void *sys_proxy_refresh_thread(void *arg) {
@@ -1677,17 +1848,16 @@ void bp_sys_proxy_refresh(void) {
 }
 
 uint32_t bp_start(uint32_t port) {
-    signal(SIGPIPE, SIG_IGN);
+    bm_sock_init();
     if (g_running) return g_port;
     if (!init_root_ca()) return 0;
     check_ca_installed_sync();
     detect_network_service();
     atexit(cleanup_sys_proxy_atexit);
 
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = (int)socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return 0;
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    bm_set_reuseaddr(fd);
 
     struct sockaddr_in addr = {0};
     addr.sin_family = AF_INET;
@@ -1703,7 +1873,7 @@ uint32_t bp_start(uint32_t port) {
         if (port == 0) break;
     }
     if (!bound || listen(fd, 128) != 0) {
-        close(fd);
+        bm_close_sock(fd);
         return 0;
     }
 
@@ -1716,7 +1886,7 @@ uint32_t bp_start(uint32_t port) {
 
     if (pthread_create(&g_accept_thread, NULL, accept_loop, NULL) != 0) {
         g_running = 0;
-        close(fd);
+        bm_close_sock(fd);
         g_listen_fd = -1;
         return 0;
     }
@@ -1729,7 +1899,7 @@ void bp_stop(void) {
     g_running = 0;
     if (g_listen_fd >= 0) {
         shutdown(g_listen_fd, SHUT_RDWR);
-        close(g_listen_fd);
+        bm_close_sock(g_listen_fd);
         g_listen_fd = -1;
     }
     pthread_join(g_accept_thread, NULL);
@@ -1760,7 +1930,7 @@ uint32_t bp_restart(uint32_t new_port) {
         g_running = 0;
         if (g_listen_fd >= 0) {
             shutdown(g_listen_fd, SHUT_RDWR);
-            close(g_listen_fd);
+            bm_close_sock(g_listen_fd);
             g_listen_fd = -1;
         }
         pthread_join(g_accept_thread, NULL);

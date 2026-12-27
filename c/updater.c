@@ -2,16 +2,10 @@
 // No Apple Developer certificate required: files downloaded by the app itself do not get
 // com.apple.quarantine, so ad-hoc signed updates swap and relaunch seamlessly on Apple Silicon.
 
-#include <ctype.h>
+#include "compat.h"
+#ifdef __APPLE__
 #include <mach-o/dyld.h>
-#include <pthread.h>
-#include <stdbool.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#endif
 
 #include <openssl/evp.h>
 #include <openssl/sha.h>
@@ -176,6 +170,7 @@ static bool verify_ed25519_file(const char *file_path, const char *sig_path, con
 }
 
 static bool get_current_app_bundle(char *out, size_t cap) {
+#ifdef __APPLE__
     char exe[1024] = {0};
     uint32_t sz = sizeof(exe);
     if (_NSGetExecutablePath(exe, &sz) != 0) return false;
@@ -188,6 +183,10 @@ static bool get_current_app_bundle(char *out, size_t cap) {
     memcpy(out, realp, len);
     out[len] = '\0';
     return true;
+#else
+    (void)out; (void)cap;
+    return false;
+#endif
 }
 
 static bool url_is_safe(const char *u) {
