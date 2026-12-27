@@ -6,6 +6,7 @@
 
 #ifdef _WIN32
 #include <shellapi.h>
+#include "app_icon_win.h"
 
 enum { BM_MAX_ICONS = 256, BM_ICON_SZ = 40, BM_ICON_BYTES = BM_ICON_SZ * BM_ICON_SZ * 4 };
 
@@ -118,13 +119,24 @@ int64_t bp_icon_rgba(uint32_t icon_id, uint8_t *out, uint64_t cap) {
 
 typedef HRESULT (WINAPI *DwmSetWindowAttributeFn)(HWND, DWORD, LPCVOID, DWORD);
 
+static HICON g_app_icon_sm = NULL;
+static HICON g_app_icon_lg = NULL;
+
 static BOOL CALLBACK bm_style_enum_cb(HWND hwnd, LPARAM lparam) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (pid != GetCurrentProcessId()) return TRUE;
     if (GetWindow(hwnd, GW_OWNER) != NULL) return TRUE;
+    if (!g_app_icon_sm) {
+        g_app_icon_sm = CreateIconFromResourceEx((PBYTE)BM_APP_ICON_32_PNG, (DWORD)sizeof(BM_APP_ICON_32_PNG), TRUE, 0x00030000, 32, 32, LR_DEFAULTCOLOR);
+    }
+    if (!g_app_icon_lg) {
+        g_app_icon_lg = CreateIconFromResourceEx((PBYTE)BM_APP_ICON_48_PNG, (DWORD)sizeof(BM_APP_ICON_48_PNG), TRUE, 0x00030000, 48, 48, LR_DEFAULTCOLOR);
+    }
+    if (g_app_icon_sm) SendMessageA(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_app_icon_sm);
+    if (g_app_icon_lg) SendMessageA(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_app_icon_lg);
     HMODULE dwm = LoadLibraryA("dwmapi.dll");
-    if (!dwm) return FALSE;
+    if (!dwm) return TRUE;
     DwmSetWindowAttributeFn fn = (DwmSetWindowAttributeFn)GetProcAddress(dwm, "DwmSetWindowAttribute");
     if (fn) {
         uint32_t dark = (uint32_t)lparam;

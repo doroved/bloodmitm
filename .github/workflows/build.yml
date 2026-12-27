@@ -32,21 +32,46 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # ── Install Blood toolchain ───────────────────────────────────────────
+      # ── Cache & Install Blood toolchain ───────────────────────────────────
+      - name: Cache Blood toolchain & packages (macOS / Linux)
+        if: runner.os != 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood-ci
+            ~/.cache/blood
+          key: blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+          restore-keys: |
+            blood-${{ runner.os }}-${{ env.BLOOD_VERSION }}-
+
+      - name: Cache Blood toolchain & packages (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~\.blood-ci
+            ~\AppData\Local\blood\cache
+          key: blood-Windows-${{ env.BLOOD_VERSION }}-${{ hashFiles('package.lock') }}
+          restore-keys: |
+            blood-Windows-${{ env.BLOOD_VERSION }}-
+
       - name: Install Blood (macOS / Linux)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ runner.os }}" = "macOS" ]; then
-            ASSET="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
-          else
-            ASSET="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          BLOOD_BIN="$(find "$HOME/.blood-ci" -type f -name blood 2>/dev/null | head -n 1 || true)"
+          if [ -z "$BLOOD_BIN" ]; then
+            if [ "${{ runner.os }}" = "macOS" ]; then
+              ASSET="blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+            else
+              ASSET="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+            fi
+            mkdir -p "$HOME/.blood-ci"
+            curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ASSET}" -o /tmp/blood.tar.gz
+            tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood-ci"
+            BLOOD_BIN="$(find "$HOME/.blood-ci" -type f -name blood | head -n 1)"
           fi
-          mkdir -p "$HOME/.blood-ci"
-          curl -fsSL "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${ASSET}" -o /tmp/blood.tar.gz
-          tar -xzf /tmp/blood.tar.gz -C "$HOME/.blood-ci"
-          BLOOD_BIN="$(find "$HOME/.blood-ci" -type f -name blood | head -n 1)"
           echo "$(dirname "$BLOOD_BIN")" >> "$GITHUB_PATH"
           "$BLOOD_BIN" -V
 
@@ -55,11 +80,14 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $ver = $env:BLOOD_VERSION
-          $url = "https://github.com/anomalyco/blood/releases/download/v$ver/blood-$ver-windows-x86_64.zip"
-          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\blood.zip"
-          Expand-Archive -Path "$env:TEMP\blood.zip" -DestinationPath "$env:USERPROFILE\.blood-ci" -Force
-          $exe = Get-ChildItem -Path "$env:USERPROFILE\.blood-ci" -Filter "blood.exe" -Recurse | Select-Object -First 1
+          $exe = Get-ChildItem -Path "$env:USERPROFILE\.blood-ci" -Filter "blood.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $exe) {
+            $ver = $env:BLOOD_VERSION
+            $url = "https://github.com/anomalyco/blood/releases/download/v$ver/blood-$ver-windows-x86_64.zip"
+            Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\blood.zip"
+            Expand-Archive -Path "$env:TEMP\blood.zip" -DestinationPath "$env:USERPROFILE\.blood-ci" -Force
+            $exe = Get-ChildItem -Path "$env:USERPROFILE\.blood-ci" -Filter "blood.exe" -Recurse | Select-Object -First 1
+          }
           $dir = $exe.Directory.FullName
           $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & $exe.FullName -V
@@ -157,6 +185,44 @@ jobs:
           blood pkg fetch
           blood build --release -o BloodMITM.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Embed assets/AppIcon.ico into BloodMITM.exe so Windows Explorer shows the BloodMITM icon
+          Add-Type -TypeDefinition @"
+          using System;
+          using System.IO;
+          using System.Runtime.InteropServices;
+          public class IconStamper {
+            [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
+            static extern IntPtr BeginUpdateResource(string pFileName, bool bDeleteExistingResources);
+            [DllImport("kernel32.dll", SetLastError=true)]
+            static extern bool UpdateResource(IntPtr hUpdate, IntPtr lpType, IntPtr lpName, ushort wLanguage, byte[] lpData, uint cbData);
+            [DllImport("kernel32.dll", SetLastError=true)]
+            static extern bool EndUpdateResource(IntPtr hUpdate, bool fDiscard);
+            public static void Stamp(string exePath, string icoPath) {
+              byte[] ico = File.ReadAllBytes(icoPath);
+              ushort count = BitConverter.ToUInt16(ico, 4);
+              IntPtr h = BeginUpdateResource(exePath, false);
+              if (h == IntPtr.Zero) throw new Exception("BeginUpdateResource failed");
+              using (var grp = new MemoryStream())
+              using (var bw = new BinaryWriter(grp)) {
+                bw.Write((ushort)0); bw.Write((ushort)1); bw.Write(count);
+                for (int i = 0; i < count; i++) {
+                  int off = 6 + i * 16;
+                  uint sz = BitConverter.ToUInt32(ico, off + 8);
+                  uint imgOff = BitConverter.ToUInt32(ico, off + 12);
+                  byte[] img = new byte[sz];
+                  Array.Copy(ico, imgOff, img, 0, sz);
+                  UpdateResource(h, (IntPtr)3, (IntPtr)(i + 1), 0, img, sz);
+                  bw.Write(ico, off, 12);
+                  bw.Write((ushort)(i + 1));
+                }
+                byte[] gbytes = grp.ToArray();
+                UpdateResource(h, (IntPtr)14, (IntPtr)1, 0, gbytes, (uint)gbytes.Length);
+              }
+              if (!EndUpdateResource(h, false)) throw new Exception("EndUpdateResource failed");
+            }
+          }
+          "@
+          [IconStamper]::Stamp((Resolve-Path "BloodMITM.exe").Path, (Resolve-Path "assets\AppIcon.ico").Path)
           New-Item -ItemType Directory -Force -Path dist, stage | Out-Null
           Copy-Item -Force BloodMITM.exe stage\
           if (Test-Path "vendor\openssl\bin") {
