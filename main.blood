@@ -895,17 +895,20 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 
                 v.space()
 
-                let sys_on = s.sys_status == 2u32
-                shadcn.switch_sized(mut v, "sys_proxy", if sys_on { l.sys_on } else { l.sys_off }, sys_on, .Lg, t, Msg.ToggleSysProxy)
-                if sys_on {
-                    shadcn.badge(mut v, "sys_st", s.net_service, .Secondary, t)
-                } else if s.sys_status == 1u32 {
-                    shadcn.badge(mut v, "sys_st", "...", .Outline, t)
-                } else if s.sys_status == 3u32 {
-                    shadcn.badge(mut v, "sys_st", l.other_proxy, .Destructive, t)
-                }
                 if s.upstream_enabled && s.upstream.len() > 0u64 {
                     shadcn.badge(mut v, "up_b", "↑ ${truncate(s.upstream, 24u64)}", .Outline, t)
+                }
+                if s.sys_status == 3u32 {
+                    shadcn.badge(mut v, "sys_st", l.other_proxy, .Destructive, t)
+                }
+                let sys_on = s.sys_status == 2u32
+                let sys_lbl_st = v.style(ui.Style { color: .Some(t.foreground), font: t.font(13.5, ui.FACE_MEDIUM), text_trim: .Cap })
+                let sys_lbl_w: f32 = if s.lang == .Ru { 76.0 } else { 28.0 }
+                v.row("sys_ctl", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    shadcn.switch_sized(mut v, "sys_proxy", "", sys_on, .Lg, t, Msg.ToggleSysProxy)
+                    v.row("sys_lbl_box", ui.Box { w: .Fixed(sys_lbl_w), h: .Hug, align: .Center }) { mut v =>
+                        v.text("sys_lbl", if sys_on { l.sys_on } else { l.sys_off }, sys_lbl_st)
+                    }
                 }
                 shadcn.separator_vertical(mut v, "sep1", 18.0, t)
 
