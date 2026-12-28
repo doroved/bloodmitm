@@ -11,9 +11,9 @@ Package {
         macos: Link {
             c_sources: ["c/proxy.c", "c/icon_mac.m"]
             c_flags: ["-std=gnu17", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I/opt/homebrew/include"]
+            lib_dirs: ["vendor/openssl-mac/lib"]
             libs: ["ssl", "crypto"]
             frameworks: ["AppKit", "Foundation", "CoreGraphics"]
-            ld_flags: ["-L/opt/homebrew/lib", "-Wl,-rpath,/opt/homebrew/lib"]
         }
         linux: Link {
             c_sources: ["c/proxy.c", "c/icon_posix.c"]

@@ -142,8 +142,17 @@ jobs:
       - name: Build & Package (macOS)
         if: runner.os == 'macOS'
         run: |
+          OSSL_PREFIX="$(brew --prefix openssl@3 2>/dev/null || brew --prefix openssl)"
+          mkdir -p vendor/openssl-mac/lib
+          cp "${OSSL_PREFIX}/lib/libssl.a" vendor/openssl-mac/lib/
+          cp "${OSSL_PREFIX}/lib/libcrypto.a" vendor/openssl-mac/lib/
           blood pkg fetch
           blood build --release -o BloodMITM
+          otool -L BloodMITM
+          if otool -L BloodMITM | grep -q '/opt/homebrew'; then
+            echo "::error::BloodMITM still links dynamically against Homebrew!"
+            exit 1
+          fi
           mkdir -p BloodMITM.app/Contents/MacOS BloodMITM.app/Contents/Resources
           cp BloodMITM BloodMITM.app/Contents/MacOS/BloodMITM
           cp assets/AppIcon.icns BloodMITM.app/Contents/Resources/AppIcon.icns
