@@ -25,6 +25,17 @@ xattr -dr com.apple.quarantine /Applications/BloodMITM.app
 open /Applications/BloodMITM.app
 ```
 
+### Limitations of Unsigned (Ad-Hoc Signed) macOS Apps
+
+Without a paid Apple Developer ID certificate and Apple notarization, macOS enforces several restrictions on ad-hoc signed (`codesign --sign -`) apps:
+
+- **Gatekeeper & Quarantine:** Any archive downloaded through a browser gets `com.apple.quarantine` and is blocked by macOS ("damaged" or "unidentified developer") until the attribute is cleared with `xattr -dr com.apple.quarantine` (or installed via `curl ... | sh`, which skips quarantine).
+- **Ad-hoc signing required on Apple Silicon:** Completely unsigned ARM64 binaries are immediately terminated by the kernel (`Code Signature Invalid`). BloodMITM CI applies ad-hoc signing (`codesign --force --deep --sign -`) so it runs locally on Apple Silicon.
+- **Privacy (TCC) permissions may reset after updates:** macOS binds permissions (Local Network, Accessibility, Full Disk Access, etc.) to a stable signing identity (Team ID + Bundle ID). With ad-hoc signing, the code directory hash (CDHash) changes on every new build, so macOS can ask to re-grant permissions after an update.
+- **Keychain prompts after updates:** Keychain items and trust dialogs may prompt again after an update because macOS treats the new ad-hoc CDHash as a different binary.
+- **Restricted Apple entitlements are unavailable:** Capabilities requiring a provisioning profile or Developer ID — such as **Network Extensions (`NEPacketTunnelProvider`)**, **System Extensions**, **iCloud**, **Push Notifications**, and **Team-scoped Keychain Access Groups** — cannot be enabled without a paid Apple Developer account.
+- **App Translocation:** Launching a quarantined `.app` directly from `~/Downloads` runs it from a temporary read-only `/AppTranslocation/` path; BloodMITM intentionally disables self-update there until moved to `/Applications`.
+
 ---
 
 ## Linux (x86_64)
