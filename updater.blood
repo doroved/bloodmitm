@@ -25,6 +25,18 @@ pub shareable extern service UpdDarwinSys {
     fn ns_get_exec_path(@ptr mut buf: [u8], mut size: u32) -> i32 = "_NSGetExecutablePath";
 }
 
+/// Windows-only OS symbol for locating the running executable (`kernel32.dll`).
+@target(os: "windows")
+pub shareable extern service UpdWinSys {
+    fn get_module_file_name_a(hmodule: u64, @ptr mut buf: [u8], size: u32) -> u32 = "GetModuleFileNameA";
+}
+
+/// Linux-only OS symbol for resolving `/proc/self/exe`.
+@target(os: "linux")
+pub shareable extern service UpdLinuxSys {
+    fn readlink(path: std.ffi.CStr, @ptr mut buf: [u8], size: u64) -> i64 = "readlink";
+}
+
 @derive(std.Json)
 priv struct GhAsset {
     pub browser_download_url: str = ""
@@ -146,8 +158,8 @@ pub fn upd_bundle_from_exe(exe_path: str) -> Option<str> {
     .Some(exe_path[0..pos + 4].clone())
 }
 
-/// Returns the current executable path on macOS via `_NSGetExecutablePath`.
-pub fn upd_current_exe_path() -> Option<str> needs { UpdDarwinSys } {
+/// Returns the current executable path on macOS, Windows, and Linux.
+pub fn upd_current_exe_path() -> Option<str> needs { UpdDarwinSys, UpdWinSys, UpdLinuxSys } {
     if std.os.target() is .MacOs {
         let buf = Vec.filled(2048, 0u8)
         let sz: u32 = 2048u32
@@ -162,6 +174,24 @@ pub fn upd_current_exe_path() -> Option<str> needs { UpdDarwinSys } {
             return .None
         }
         let decoded: Result<str, std.Malformed> = try std.text.from_utf8_slice(buf[0..end])
+        return decoded.ok()
+    }
+    if std.os.target() is .Windows {
+        let buf = Vec.filled(2048, 0u8)
+        let n = UpdWinSys.get_module_file_name_a(0u64, mut buf, 2048u32)
+        if n == 0u32 || n >= 2048u32 {
+            return .None
+        }
+        let decoded: Result<str, std.Malformed> = try std.text.from_utf8_slice(buf[0..n.to_u64()])
+        return decoded.ok()
+    }
+    if std.os.target() is .Linux {
+        let buf = Vec.filled(2048, 0u8)
+        let n = UpdLinuxSys.readlink(c"/proc/self/exe", mut buf, 2048u64)
+        if n <= 0i64 || n >= 2048i64 {
+            return .None
+        }
+        let decoded: Result<str, std.Malformed> = try std.text.from_utf8_slice(buf[0..n.to_u64()])
         return decoded.ok()
     }
     .None
@@ -247,7 +277,13 @@ pub fn upd_run_check_worker() -> u8 needs { std.sys.Process, std.sys.Stdio } {
         "-H", "User-Agent: BloodMITM/$BM_VERSION",
         url,
     ]
-    let curl_bin = if std.os.target() is .MacOs { "/usr/bin/curl" } else { "curl" }
+    let curl_bin = if std.os.target() is .MacOs {
+        "/usr/bin/curl"
+    } else if std.os.target() is .Windows {
+        "curl.exe"
+    } else {
+        "curl"
+    }
     match upd_run_tool(curl_bin, move args) {
         .Err(_) => {
             // No published release yet or offline -> treat as up to date (matches previous behavior)
@@ -265,7 +301,7 @@ pub fn upd_run_check_worker() -> u8 needs { std.sys.Process, std.sys.Stdio } {
 
 /// Worker entrypoint for `--internal-update-install`: downloads, verifies SHA-256/Ed25519,
 /// extracts, atomically swaps the macOS .app bundle via `renamex_np(RENAME_SWAP)`, and relaunches.
-pub fn upd_run_install_worker(tar_url: str, sha_url: str, sig_url: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, UpdDarwinSys } {
+pub fn upd_run_install_worker(tar_url: str, sha_url: str, sig_url: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, UpdDarwinSys, UpdWinSys, UpdLinuxSys } {
     if !upd_url_is_safe(tar_url) {
         return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Invalid release download URL" })
     }
@@ -389,7 +425,7 @@ pub fn upd_run_install_worker(tar_url: str, sha_url: str, sig_url: str) -> u8 ne
 }
 
 /// Spawns a non-blocking background worker process running our own binary.
-pub fn upd_spawn_worker(move args: Vec<str>) -> Option<std.sys.IoChild> needs { std.sys.Process, UpdDarwinSys } {
+pub fn upd_spawn_worker(move args: Vec<str>) -> Option<std.sys.IoChild> needs { std.sys.Process, UpdDarwinSys, UpdWinSys, UpdLinuxSys } {
     let exe = upd_current_exe_path() ?? return .None
     let cmd = std.sys.command(exe)
     cmd.args = move args

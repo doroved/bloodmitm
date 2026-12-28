@@ -315,7 +315,7 @@ priv fn filtered_count(s: State) -> u64 {
     s.vis_idx.len()
 }
 
-priv fn step_updater(mut s: State, move cur_child: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Process, UpdDarwinSys } {
+priv fn step_updater(mut s: State, move cur_child: Option<std.sys.IoChild>) -> Option<std.sys.IoChild> needs { std.sys.Process, UpdDarwinSys, UpdWinSys, UpdLinuxSys } {
     match move cur_child {
         .Some(child) => {
             let exited = try child.try_wait()
@@ -1899,7 +1899,7 @@ fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> need
 }
 
 pub fn main() -> u8 {
-    provide { Proxy, ui.WindowHost, std.sys.Host, UpdDarwinSys } {
+    provide { Proxy, ui.WindowHost, std.sys.Host, UpdDarwinSys, UpdWinSys, UpdLinuxSys } {
         let args = std.os.args()
         if args.len() > 0 && args[0] == "--internal-update-check" {
             return upd_run_check_worker()
