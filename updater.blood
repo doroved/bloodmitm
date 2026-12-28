@@ -1,6 +1,8 @@
-/// BloodMITM pure-Blood auto-updater (GitHub Releases + SHA-256 + Ed25519 + atomic renamex_np).
-/// Zero C source files: uses std.sys.Process (/usr/bin/curl, /usr/bin/tar, /usr/bin/open),
-/// std.crypto.{sha256, ed25519_verify_bytes}, std.json, and macOS renamex_np(RENAME_SWAP).
+/// BloodMITM pure-Blood auto-updater (GitHub Releases + SHA-256 + Ed25519).
+/// Zero C source files:
+/// - macOS: atomic `renamex_np(RENAME_SWAP)` on `BloodMITM.app` + detached `open -n`
+/// - Linux: atomic `mv -f` of ELF binary + detached relaunch
+/// - Windows: `MoveFileExA` rename of running `.exe` to `.old` + swap + detached relaunch
 namespace bloodmitm
 
 pub const BM_VERSION: str = "0.1.0"
@@ -17,6 +19,7 @@ pub const UPD_RESTARTING: u32 = 5u32
 pub const UPD_ERROR: u32 = 6u32
 
 priv const RENAME_SWAP: u32 = 2u32
+priv const MOVEFILE_REPLACE_EXISTING: u32 = 1u32
 
 /// macOS-only OS symbols for atomic bundle swap and locating the running executable.
 @target(os: "macos")
@@ -25,10 +28,11 @@ pub shareable extern service UpdDarwinSys {
     fn ns_get_exec_path(@ptr mut buf: [u8], mut size: u32) -> i32 = "_NSGetExecutablePath";
 }
 
-/// Windows-only OS symbol for locating the running executable (`kernel32.dll`).
+/// Windows-only OS symbols for locating and replacing the running executable (`kernel32.dll`).
 @target(os: "windows")
 pub shareable extern service UpdWinSys {
     fn get_module_file_name_a(hmodule: u64, @ptr mut buf: [u8], size: u32) -> u32 = "GetModuleFileNameA";
+    fn move_file_ex_a(src: std.ffi.CStr, dst: std.ffi.CStr, flags: u32) -> i32 = "MoveFileExA";
 }
 
 /// Linux-only OS symbol for resolving `/proc/self/exe`.
@@ -64,7 +68,6 @@ pub fn upd_parse_semver(raw: str) -> Option<(u64, u64, u64)> {
     if s.starts_with("v") || s.starts_with("V") {
         s = s[1..s.len()].clone()
     }
-    // Strip optional pre-release/build suffix (`-beta.1`, `+meta`)
     let dash_res = try s.find("-")
     if dash_res is .Ok(dash) {
         s = s[0..dash].clone()
@@ -110,27 +113,61 @@ pub fn upd_url_is_safe(u: str) -> bool {
     true
 }
 
-/// Extracts `(tag, tar_url, sha_url, sig_url)` from a GitHub `/releases/latest` JSON payload.
-pub fn upd_parse_github_release(json_text: str) -> Option<UpdWorkerOut> {
+priv fn upd_asset_matches_os(url_lower: str, target_os: std.os.Os) -> bool {
+    match target_os {
+        .MacOs => url_lower.ends_with(".tar.gz") && (url_lower.contains("macos") || url_lower.contains("darwin")),
+        .Linux => url_lower.ends_with(".tar.gz") && url_lower.contains("linux"),
+        .Windows => (url_lower.ends_with(".zip") || url_lower.ends_with(".exe")) && url_lower.contains("windows"),
+        .Wasm => false,
+    }
+}
+
+priv fn upd_sig_matches_os(url_lower: str, target_os: std.os.Os) -> bool {
+    if !url_lower.ends_with(".sig") {
+        return false
+    }
+    match target_os {
+        .MacOs => url_lower.contains("macos") || url_lower.contains("darwin"),
+        .Linux => url_lower.contains("linux"),
+        .Windows => url_lower.contains("windows"),
+        .Wasm => false,
+    }
+}
+
+/// Extracts `(tag, asset_url, sha_url, sig_url)` for `target_os` from a GitHub `/releases/latest` JSON payload.
+pub fn upd_parse_github_release_for_os(json_text: str, target_os: std.os.Os) -> Option<UpdWorkerOut> {
     let rel = try std.json.decode<GhRelease>(json_text)
     let .Ok(r) = rel else { return .None }
     if r.tag_name.is_empty() {
         return .None
     }
-    let tar_u = ""
+    let asset_u = ""
+    let fallback_tar = ""
     let sha_u = ""
     let sig_u = ""
+    let fallback_sig = ""
     for a in r.assets {
         let url = a.browser_download_url
-        if url.ends_with(".tar.gz") && tar_u.is_empty() {
-            tar_u = url.clone()
-        } else if url.ends_with(".sig") && sig_u.is_empty() {
+        let low = std.text.lower(url)
+        if upd_asset_matches_os(low, target_os) && asset_u.is_empty() {
+            asset_u = url.clone()
+        } else if low.ends_with(".tar.gz") && fallback_tar.is_empty() {
+            fallback_tar = url.clone()
+        } else if upd_sig_matches_os(low, target_os) && sig_u.is_empty() {
             sig_u = url.clone()
+        } else if low.ends_with(".sig") && fallback_sig.is_empty() {
+            fallback_sig = url.clone()
         } else if url.contains("SHA256SUMS") && sha_u.is_empty() {
             sha_u = url.clone()
         }
     }
-    let st = if upd_is_newer_version(BM_VERSION, r.tag_name) && !tar_u.is_empty() {
+    if asset_u.is_empty() && !(target_os is .Windows) {
+        asset_u = fallback_tar
+    }
+    if sig_u.is_empty() {
+        sig_u = fallback_sig
+    }
+    let st = if upd_is_newer_version(BM_VERSION, r.tag_name) && !asset_u.is_empty() {
         UPD_AVAILABLE
     } else {
         UPD_UP_TO_DATE
@@ -138,11 +175,16 @@ pub fn upd_parse_github_release(json_text: str) -> Option<UpdWorkerOut> {
     .Some(UpdWorkerOut {
         status: st,
         latest: r.tag_name,
-        tar_url: tar_u,
+        tar_url: asset_u,
         sha_url: sha_u,
         sig_url: sig_u,
         err: "",
     })
+}
+
+/// Extracts release info for the current target OS.
+pub fn upd_parse_github_release(json_text: str) -> Option<UpdWorkerOut> {
+    upd_parse_github_release_for_os(json_text, std.os.target())
 }
 
 /// Extracts the enclosing `.app` bundle path from an executable path, rejecting translocated/system bundles.
@@ -249,6 +291,29 @@ priv fn upd_atomic_swap(from: str, to: str) -> bool needs { UpdDarwinSys } {
     false
 }
 
+priv fn upd_win_move(src: str, dst: str) -> bool needs { UpdWinSys } {
+    if std.os.target() is .Windows {
+        provide { std.mem.Arena } {
+            let a_res: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(src)
+            let b_res: Result<std.ffi.CStr, std.Malformed> = try std.ffi.CStr.from_str(dst)
+            let .Ok(a) = a_res else { return false }
+            let .Ok(b) = b_res else { return false }
+            return UpdWinSys.move_file_ex_a(a, b, MOVEFILE_REPLACE_EXISTING) != 0i32
+        }
+    }
+    false
+}
+
+priv fn upd_curl_bin() -> str {
+    if std.os.target() is .MacOs {
+        "/usr/bin/curl"
+    } else if std.os.target() is .Windows {
+        "curl.exe"
+    } else {
+        "curl"
+    }
+}
+
 priv fn upd_run_tool(program: str, move args: Vec<str>) -> Result<str, str> needs { std.sys.Process } {
     let cmd = std.sys.command(program)
     cmd.args = move args
@@ -259,6 +324,41 @@ priv fn upd_run_tool(program: str, move args: Vec<str>) -> Result<str, str> need
         std.sys.Nonzero { output } => return .Err("$program failed (${std.text.show(output.status)})"),
     }
     .Ok(out.stdout)
+}
+
+priv fn upd_spawn_detached(program: str, move args: Vec<str>) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: false,
+        detached: true,
+    }
+    let res: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(cmd, opts)
+    match move res {
+        .Ok(child) => {
+            let det = child.detach()
+            match move det {
+                .Ok(_) => true,
+                .Err(std.sys.IoDetachError { child: c, error: _ }) => {
+                    c.abort()
+                    false
+                },
+            }
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn upd_rm_stage(stage_dir: str) needs { std.sys.Process } {
+    if std.os.target() is .Windows {
+        let _ = upd_run_tool("cmd.exe", ["/c", "rmdir", "/s", "/q", stage_dir.clone()])
+    } else {
+        let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
+    }
 }
 
 priv fn upd_emit_out(out: UpdWorkerOut) -> u8 needs { std.sys.Stdio } {
@@ -277,18 +377,8 @@ pub fn upd_run_check_worker() -> u8 needs { std.sys.Process, std.sys.Stdio } {
         "-H", "User-Agent: BloodMITM/$BM_VERSION",
         url,
     ]
-    let curl_bin = if std.os.target() is .MacOs {
-        "/usr/bin/curl"
-    } else if std.os.target() is .Windows {
-        "curl.exe"
-    } else {
-        "curl"
-    }
-    match upd_run_tool(curl_bin, move args) {
-        .Err(_) => {
-            // No published release yet or offline -> treat as up to date (matches previous behavior)
-            upd_emit_out(UpdWorkerOut { status: UPD_UP_TO_DATE })
-        },
+    match upd_run_tool(upd_curl_bin(), move args) {
+        .Err(_) => upd_emit_out(UpdWorkerOut { status: UPD_UP_TO_DATE }),
         .Ok(body) => {
             if upd_parse_github_release(body) is .Some(parsed) {
                 upd_emit_out(parsed)
@@ -299,129 +389,203 @@ pub fn upd_run_check_worker() -> u8 needs { std.sys.Process, std.sys.Stdio } {
     }
 }
 
-/// Worker entrypoint for `--internal-update-install`: downloads, verifies SHA-256/Ed25519,
-/// extracts, atomically swaps the macOS .app bundle via `renamex_np(RENAME_SWAP)`, and relaunches.
-pub fn upd_run_install_worker(tar_url: str, sha_url: str, sig_url: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, UpdDarwinSys, UpdWinSys, UpdLinuxSys } {
-    if !upd_url_is_safe(tar_url) {
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Invalid release download URL" })
+/// Downloads and cryptographically verifies the release archive into `stage_dir/archive_name`.
+priv fn upd_download_and_verify(
+    stage_dir: str,
+    archive_name: str,
+    asset_url: str,
+    sha_url: str,
+    sig_url: str,
+) -> Result<str, str> needs { std.sys.Fs, std.sys.Process } {
+    let archive_path = std.path.join(stage_dir, archive_name)
+    let dl_args: Vec<str> = ["-fsSL", "--max-time", "60", asset_url.clone(), "-o", archive_path.clone()]
+    if upd_run_tool(upd_curl_bin(), move dl_args) is .Err(_) {
+        return .Err("Failed to download release archive")
     }
 
-    let .Some(exe_path) = upd_current_exe_path() else {
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Auto-update requires running BloodMITM.app" })
-    }
-    let .Some(cur_app) = upd_bundle_from_exe(exe_path) else {
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Auto-update requires running BloodMITM.app" })
-    }
-
-    // Stage beside the running .app bundle so `renamex_np(RENAME_SWAP)` stays on the same filesystem.
-    let parent = try std.path.parent(cur_app)
-    let .Ok(parent_dir) = parent else {
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Cannot resolve app parent directory" })
-    }
-    let stage_dir = std.path.join(parent_dir, ".BloodMITM-update-stage")
-    let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-    let mk_res: Result<(), std.sys.IoError> = try std.sys.Fs.make_dir_all(stage_dir)
-    if mk_res is .Err(_) {
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to prepare staging directory" })
-    }
-
-    let tar_path = std.path.join(stage_dir, "release.tar.gz")
-    let dl_args: Vec<str> = ["-fsSL", "--max-time", "60", tar_url.clone(), "-o", tar_path.clone()]
-    if upd_run_tool("/usr/bin/curl", move dl_args) is .Err(_) {
-        let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to download release archive" })
-    }
-
-    let archive_bytes_res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(tar_path)
+    let archive_bytes_res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(archive_path)
     let .Ok(archive_bytes) = archive_bytes_res else {
-        let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to read downloaded archive" })
+        return .Err("Failed to read downloaded archive")
     }
 
     // 1. Optional SHA-256 verification against SHA256SUMS.txt
     if !sha_url.is_empty() && upd_url_is_safe(sha_url) {
         let sha_args: Vec<str> = ["-fsSL", "--max-time", "15", sha_url.clone()]
-        if upd_run_tool("/usr/bin/curl", move sha_args) is .Ok(sums_text) {
+        if upd_run_tool(upd_curl_bin(), move sha_args) is .Ok(sums_text) {
             if !upd_verify_sha256_bytes(archive_bytes, sums_text) {
-                let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-                return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "SHA-256 checksum mismatch" })
+                return .Err("SHA-256 checksum mismatch")
             }
         }
     }
 
-    // 2. Ed25519 cryptographic signature verification (enforced when BM_ED25519_PUB_HEX is set)
+    // 2. Ed25519 signature verification (enforced when BM_ED25519_PUB_HEX is set)
     if BM_ED25519_PUB_HEX.len() == 64 {
         if sig_url.is_empty() || !upd_url_is_safe(sig_url) {
-            let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Missing Ed25519 .sig in release" })
+            return .Err("Missing Ed25519 .sig in release")
         }
-        let sig_path = std.path.join(stage_dir, "release.tar.gz.sig")
+        let sig_path = std.path.join(stage_dir, "release.sig")
         let sig_args: Vec<str> = ["-fsSL", "--max-time", "15", sig_url.clone(), "-o", sig_path.clone()]
-        if upd_run_tool("/usr/bin/curl", move sig_args) is .Err(_) {
-            let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to download .sig file" })
+        if upd_run_tool(upd_curl_bin(), move sig_args) is .Err(_) {
+            return .Err("Failed to download .sig file")
         }
         let sig_bytes_res: Result<Vec<u8>, std.sys.IoError> = try std.sys.Fs.read(sig_path)
         let .Ok(sig_bytes) = sig_bytes_res else {
-            let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to read .sig file" })
+            return .Err("Failed to read .sig file")
         }
         if !upd_verify_ed25519_bytes(archive_bytes, sig_bytes, BM_ED25519_PUB_HEX) {
-            let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Invalid Ed25519 signature — update aborted" })
+            return .Err("Invalid Ed25519 signature — update aborted")
         }
     }
 
-    // 3. Extract BloodMITM.app (downloaded by app -> no com.apple.quarantine)
-    let tar_args: Vec<str> = ["-xzf", tar_path.clone(), "-C", stage_dir.clone()]
-    if upd_run_tool("/usr/bin/tar", move tar_args) is .Err(_) {
-        let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to extract archive" })
+    .Ok(archive_path)
+}
+
+/// Worker entrypoint for `--internal-update-install`: cross-platform download, verify, swap, relaunch.
+pub fn upd_run_install_worker(asset_url: str, sha_url: str, sig_url: str) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, UpdDarwinSys, UpdWinSys, UpdLinuxSys } {
+    if !upd_url_is_safe(asset_url) {
+        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Invalid release download URL" })
     }
 
-    let staged_app = std.path.join(stage_dir, "BloodMITM.app")
-    if !(std.sys.Fs.exists(staged_app) ?? false) {
-        let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Archive does not contain BloodMITM.app" })
+    let .Some(exe_path) = upd_current_exe_path() else {
+        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Cannot resolve running executable path" })
     }
 
-    // 4. Atomic swap via macOS renamex_np(RENAME_SWAP) — zero race conditions
-    if !upd_atomic_swap(cur_app, staged_app) {
-        let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
-        return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Atomic bundle swap failed" })
-    }
+    // --- macOS: atomic renamex_np(RENAME_SWAP) on BloodMITM.app ---
+    if std.os.target() is .MacOs {
+        let .Some(cur_app) = upd_bundle_from_exe(exe_path) else {
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Auto-update requires running BloodMITM.app" })
+        }
+        let parent = try std.path.parent(cur_app)
+        let .Ok(parent_dir) = parent else {
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Cannot resolve app parent directory" })
+        }
+        let stage_dir = std.path.join(parent_dir, ".BloodMITM-update-stage")
+        upd_rm_stage(stage_dir.clone())
+        if (try std.sys.Fs.make_dir_all(stage_dir)) is .Err(_) {
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to prepare staging directory" })
+        }
 
-    // Remove the old bundle (now sitting at staged_app) and staging directory
-    let _ = upd_run_tool("/bin/rm", ["-rf", stage_dir.clone()])
+        let dl = upd_download_and_verify(stage_dir, "release.tar.gz", asset_url, sha_url, sig_url)
+        let .Ok(tar_path) = dl else {
+            upd_rm_stage(stage_dir.clone())
+            let msg = match dl { .Err(e) => e, .Ok(_) => "Download failed" }
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: msg })
+        }
 
-    // 5. Launch the new BloodMITM.app detached; UI loop will stop proxy and exit cleanly
-    let open_cmd = std.sys.command("/usr/bin/open")
-    open_cmd.args = ["-n", cur_app.clone()]
-    let open_opts = std.sys.SpawnOptions {
-        stdin: .Null,
-        stdout: .Null,
-        stderr: .Null,
-        own_group: true,
-        reset_sigpipe: false,
-        detached: true,
-    }
-    let open_res: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(open_cmd, open_opts)
-    match move open_res {
-        .Ok(child) => {
-            let det = child.detach()
-            match move det {
-                .Ok(_) => {},
-                .Err(std.sys.IoDetachError { child: c, error: _ }) => {
-                    c.abort()
-                },
-            }
-        },
-        .Err(_) => {
+        if upd_run_tool("/usr/bin/tar", ["-xzf", tar_path.clone(), "-C", stage_dir.clone()]) is .Err(_) {
+            upd_rm_stage(stage_dir.clone())
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to extract archive" })
+        }
+        let staged_app = std.path.join(stage_dir, "BloodMITM.app")
+        if !(std.sys.Fs.exists(staged_app) ?? false) {
+            upd_rm_stage(stage_dir.clone())
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Archive does not contain BloodMITM.app" })
+        }
+        if !upd_atomic_swap(cur_app, staged_app) {
+            upd_rm_stage(stage_dir.clone())
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Atomic bundle swap failed" })
+        }
+        upd_rm_stage(stage_dir.clone())
+        if !upd_spawn_detached("/usr/bin/open", ["-n", cur_app]) {
             return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Swapped bundle, but failed to relaunch" })
-        },
+        }
+        return upd_emit_out(UpdWorkerOut { status: UPD_RESTARTING })
     }
 
-    upd_emit_out(UpdWorkerOut { status: UPD_RESTARTING })
+    // --- Linux: atomic mv -f of running ELF binary ---
+    if std.os.target() is .Linux {
+        let parent = try std.path.parent(exe_path)
+        let .Ok(parent_dir) = parent else {
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Cannot resolve executable directory" })
+        }
+        let stage_dir = std.path.join(parent_dir, ".bloodmitm-update-stage")
+        upd_rm_stage(stage_dir.clone())
+        if (try std.sys.Fs.make_dir_all(stage_dir)) is .Err(_) {
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to prepare staging directory" })
+        }
+
+        let dl = upd_download_and_verify(stage_dir, "release.tar.gz", asset_url, sha_url, sig_url)
+        let .Ok(tar_path) = dl else {
+            upd_rm_stage(stage_dir.clone())
+            let msg = match dl { .Err(e) => e, .Ok(_) => "Download failed" }
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: msg })
+        }
+
+        if upd_run_tool("tar", ["-xzf", tar_path.clone(), "-C", stage_dir.clone()]) is .Err(_) {
+            upd_rm_stage(stage_dir.clone())
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to extract archive" })
+        }
+        let staged_bin = std.path.join(stage_dir, "BloodMITM")
+        if !(std.sys.Fs.exists(staged_bin) ?? false) {
+            upd_rm_stage(stage_dir.clone())
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Archive does not contain BloodMITM binary" })
+        }
+        let _ = upd_run_tool("chmod", ["+x", staged_bin.clone()])
+        if upd_run_tool("mv", ["-f", staged_bin, exe_path.clone()]) is .Err(_) {
+            upd_rm_stage(stage_dir.clone())
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to replace BloodMITM binary" })
+        }
+        upd_rm_stage(stage_dir.clone())
+        if !upd_spawn_detached(exe_path, []) {
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Updated binary, but failed to relaunch" })
+        }
+        return upd_emit_out(UpdWorkerOut { status: UPD_RESTARTING })
+    }
+
+    // --- Windows: rename running .exe -> .old via MoveFileExA, place new .exe, relaunch ---
+    if std.os.target() is .Windows {
+        let parent = try std.path.parent(exe_path)
+        let .Ok(parent_dir) = parent else {
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Cannot resolve executable directory" })
+        }
+        let stage_dir = std.path.join(parent_dir, ".bloodmitm-update-stage")
+        upd_rm_stage(stage_dir.clone())
+        if (try std.sys.Fs.make_dir_all(stage_dir)) is .Err(_) {
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to prepare staging directory" })
+        }
+
+        let is_zip = std.text.lower(asset_url).ends_with(".zip")
+        let fname = if is_zip { "release.zip" } else { "BloodMITM.exe" }
+        let dl = upd_download_and_verify(stage_dir, fname, asset_url, sha_url, sig_url)
+        let .Ok(dl_path) = dl else {
+            upd_rm_stage(stage_dir.clone())
+            let msg = match dl { .Err(e) => e, .Ok(_) => "Download failed" }
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: msg })
+        }
+
+        let staged_exe = if is_zip {
+            if upd_run_tool("tar.exe", ["-xf", dl_path.clone(), "-C", stage_dir.clone()]) is .Err(_) {
+                upd_rm_stage(stage_dir.clone())
+                return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to extract release zip" })
+            }
+            std.path.join(stage_dir, "BloodMITM.exe")
+        } else {
+            dl_path.clone()
+        }
+
+        if !(std.sys.Fs.exists(staged_exe) ?? false) {
+            upd_rm_stage(stage_dir.clone())
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Archive does not contain BloodMITM.exe" })
+        }
+
+        let old_exe = "$exe_path.old"
+        if !upd_win_move(exe_path, old_exe) {
+            upd_rm_stage(stage_dir.clone())
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to move running BloodMITM.exe" })
+        }
+        if !upd_win_move(staged_exe, exe_path) {
+            let _ = upd_win_move(old_exe, exe_path)
+            upd_rm_stage(stage_dir.clone())
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Failed to install new BloodMITM.exe" })
+        }
+        upd_rm_stage(stage_dir.clone())
+        if !upd_spawn_detached(exe_path, []) {
+            return upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Updated executable, but failed to relaunch" })
+        }
+        return upd_emit_out(UpdWorkerOut { status: UPD_RESTARTING })
+    }
+
+    upd_emit_out(UpdWorkerOut { status: UPD_ERROR, err: "Unsupported platform" })
 }
 
 /// Spawns a non-blocking background worker process running our own binary.
@@ -450,21 +614,36 @@ test "upd_is_newer_version handles semver and v prefix" {
 }
 
 test "upd_url_is_safe rejects non-https and shell metacharacters" {
-    assert upd_url_is_safe("https://github.com/doroved/bloodmitm/releases/download/v0.2.0/BloodMITM.tar.gz")
+    assert upd_url_is_safe("https://github.com/doroved/bloodmitm/releases/download/v0.2.0/BloodMITM-macos-arm64.tar.gz")
     assert !upd_url_is_safe("http://github.com/doroved/bloodmitm/file.tar.gz")
     assert !upd_url_is_safe("https://example.com/a;rm -rf /")
     assert !upd_url_is_safe("https://example.com/a'b")
 }
 
-test "upd_parse_github_release parses tag and assets" {
-    let sample = "{\"tag_name\":\"v0.2.0\",\"assets\":[{\"browser_download_url\":\"https://example.com/BloodMITM.tar.gz\"},{\"browser_download_url\":\"https://example.com/BloodMITM.tar.gz.sig\"},{\"browser_download_url\":\"https://example.com/SHA256SUMS.txt\"}]}"
-    let parsed = upd_parse_github_release(sample)
-    assert parsed is .Some(UpdWorkerOut {
+test "upd_parse_github_release_for_os picks matching platform asset" {
+    let sample = "{\"tag_name\":\"v0.2.0\",\"assets\":[{\"browser_download_url\":\"https://example.com/BloodMITM-macos-arm64.tar.gz\"},{\"browser_download_url\":\"https://example.com/BloodMITM-linux-x86_64.tar.gz\"},{\"browser_download_url\":\"https://example.com/BloodMITM-windows-x86_64.zip\"},{\"browser_download_url\":\"https://example.com/SHA256SUMS.txt\"}]}"
+    assert upd_parse_github_release_for_os(sample, .MacOs) is .Some(UpdWorkerOut {
         status: UPD_AVAILABLE,
         latest: "v0.2.0",
-        tar_url: "https://example.com/BloodMITM.tar.gz",
+        tar_url: "https://example.com/BloodMITM-macos-arm64.tar.gz",
         sha_url: "https://example.com/SHA256SUMS.txt",
-        sig_url: "https://example.com/BloodMITM.tar.gz.sig",
+        sig_url: "",
+        err: "",
+    })
+    assert upd_parse_github_release_for_os(sample, .Linux) is .Some(UpdWorkerOut {
+        status: UPD_AVAILABLE,
+        latest: "v0.2.0",
+        tar_url: "https://example.com/BloodMITM-linux-x86_64.tar.gz",
+        sha_url: "https://example.com/SHA256SUMS.txt",
+        sig_url: "",
+        err: "",
+    })
+    assert upd_parse_github_release_for_os(sample, .Windows) is .Some(UpdWorkerOut {
+        status: UPD_AVAILABLE,
+        latest: "v0.2.0",
+        tar_url: "https://example.com/BloodMITM-windows-x86_64.zip",
+        sha_url: "https://example.com/SHA256SUMS.txt",
+        sig_url: "",
         err: "",
     })
 }
@@ -478,7 +657,7 @@ test "upd_bundle_from_exe extracts app path and rejects translocation" {
 test "upd_verify_sha256_bytes matches pure blood sha256" {
     let data = std.bytes.of_str("hello bloodmitm")
     let expected = std.enc.hex_32(std.crypto.sha256(data))
-    let sums = "$expected  BloodMITM.tar.gz\n"
+    let sums = "$expected  BloodMITM-macos-arm64.tar.gz\n"
     assert upd_verify_sha256_bytes(data, sums)
-    assert !upd_verify_sha256_bytes(data, "0000000000000000000000000000000000000000000000000000000000000000  BloodMITM.tar.gz\n")
+    assert !upd_verify_sha256_bytes(data, "0000000000000000000000000000000000000000000000000000000000000000  BloodMITM-macos-arm64.tar.gz\n")
 }

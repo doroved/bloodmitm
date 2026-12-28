@@ -19,6 +19,16 @@ A native macOS HTTP/HTTPS MITM debugging proxy written in [Blood](https://blood-
 
 Built on Blood's native GPU `ui` package and styled with **[bloodcn](https://github.com/dazacode/bloodcn)** (a `shadcn/ui` port for Blood, vendored in [`shadcn/`](shadcn/)).
 
+## Install & Auto-Updates
+
+- **macOS (Apple Silicon) & Linux (x86_64):**
+  ```sh
+  curl -fsSL https://raw.githubusercontent.com/doroved/bloodmitm/main/scripts/install.sh | sh
+  ```
+- **Windows (x86_64):** download `BloodMITM-windows-x86_64.zip` from GitHub Releases and run `BloodMITM.exe` (or via PowerShell: `irm https://raw.githubusercontent.com/doroved/bloodmitm/main/scripts/install.ps1 | iex`).
+
+Built-in auto-updates (`Settings → Updates`) work on macOS, Linux, and Windows (pure Blood, SHA-256 / optional Ed25519 verification, atomic swap). See **[docs/INSTALL.md](docs/INSTALL.md)** for full installation, Gatekeeper/SmartScreen notes, and updater details.
+
 ## Requirements
 
 - macOS (Apple Silicon / Homebrew)
