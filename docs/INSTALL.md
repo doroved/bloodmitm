@@ -78,7 +78,7 @@ irm https://raw.githubusercontent.com/doroved/bloodmitm/main/scripts/install.ps1
 
 ## How Auto-Updates Work
 
-BloodMITM includes a pure-Blood auto-updater ([`updater.blood`](../updater.blood)) with zero C code:
+BloodMITM includes a pure-Blood auto-updater ([`updater.blood`](../updater.blood)) with zero C code (inspired by [`anomalyco/hex` `vendor/release`](https://github.com/anomalyco/hex/tree/blood/vendor/release)):
 
 1. **Check (`Settings → Updates → Check`)** — spawns a background worker (`--internal-update-check`) that queries GitHub Releases API via system `curl`, compares SemVer, and picks the matching platform asset (`macos`, `linux`, or `windows`).
 2. **Verify** — downloads the release archive into a staging folder beside the running app, checks **SHA-256** against `SHA256SUMS.txt` (`std.crypto.sha256`), and optionally verifies an **Ed25519** signature (`std.crypto.ed25519_verify_bytes`).
